@@ -27,6 +27,10 @@ mod stations;
 use crate::config::Settings;
 use crate::core::log;
 
+/// Version as displayed: major and minor of the package version.
+pub const VERSION: &str =
+    concat!(env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
+
 fn main() {
     // The config path can be overridden with a single positional argument, which is what lets several profiles run side by side.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -57,7 +61,7 @@ fn main() {
         settings.log.to_debugger,
         settings.log.max_size_kb,
     );
-    log_info!("main", "RXScope {} starting", env!("CARGO_PKG_VERSION"));
+    log_info!("main", "RXScope {} starting", VERSION);
     log_info!("main", "config: {}", config_path.display());
 
     // Written back immediately so keys added by a newer build materialize and the reference file stays complete for the operator.

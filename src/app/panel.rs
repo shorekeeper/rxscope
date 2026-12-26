@@ -445,7 +445,7 @@ fn caption_bar(
         // Fixed width rather than shrinking. Seven characters cost less than the gap beside them, and it is the one thing on the strip that never changes, so it is the wrong thing to compress when a translation makes the tabs wide.
         f.gap(f.ui.theme.padding);
         let color = f.ui.theme.text;
-        f.label_styled("RXScope v1.35 / ", color, FontId::Ui, TextAlign::Left, Style::row());
+        f.label_styled("RXScope", color, FontId::Ui, TextAlign::Left, Style::row());
         f.separator_vertical();
     }
 

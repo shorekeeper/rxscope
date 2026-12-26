@@ -3,7 +3,7 @@ members = [".", "detent", "detent-omnirig"]
 
 [package]
 name = "rxscope"
-version = "1.35.0"
+version = "0.4.0"
 edition = "2021"
 description = "G90 Scope: Xiegu G90 CW decoder and RTTY class signal classifier"
 build = "build.rs"

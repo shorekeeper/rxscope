@@ -437,7 +437,7 @@ pub struct App {
 impl App {
     pub fn new(settings: Settings) -> Result<App> {
         let cfg = WindowConfig {
-            title: format!("RXScope {}", env!("CARGO_PKG_VERSION")),
+            title: format!("RXScope {}", crate::VERSION),
             width: settings.ui.window_width,
             height: settings.ui.window_height,
             x: if settings.ui.window_x >= 0 { Some(settings.ui.window_x) } else { None },
@@ -2594,7 +2594,7 @@ impl App {
                 last_title_update = crate::core::Instant::now();
                 let title = format!(
                     "RXScope {} - {}x{} - {:.0} fps",
-                    env!("CARGO_PKG_VERSION"),
+                    crate::VERSION,
                     self.surface_size.0,
                     self.surface_size.1,
                     self.clock.fps()

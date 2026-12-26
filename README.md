@@ -6,7 +6,7 @@
 
 RXScope is a native Windows receiver display, multi-channel decoder and signal classifier, developed for the Xiegu G90. It takes audio or a quadrature pair from a sound device, draws a spectrum and a waterfall, decodes CW, RTTY and PSK31, and keeps a list of the stations it heard. A second operating mode turns the same input into a single-signal receiver with a filter, a demodulator and a listening path.
 
-Version 1.35.0. Platform support is limited to 64-bit Windows.
+Version v0.4. Platform support will be forever limited to 64-bit Windows.
 
 ![Overview](assets/overview.png)
 
