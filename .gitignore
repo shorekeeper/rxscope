@@ -1,6 +1,6 @@
 target/
 ocbridge/
-installer/
+cwdrill/
 **/target/
 **/*.rs.bk
 
