@@ -21,8 +21,24 @@ pub use spectrum::Spectrum;
 pub use waterfall::Waterfall;
 
 /// Largest factor the transform is widened by under magnification.
-/// Four takes a four thousand point transform to sixteen thousand, which at the decoder rate resolves under one hertz. Beyond that nothing further is gained: the window already spans longer than any keying element, so the extra resolution buys detail in frequency by discarding it in time.
-const MAX_ZOOM_FACTOR: u32 = 4;
+/// Sixteen takes a four thousand point transform to sixty five thousand: under three hertz per bin at 192 kHz. The window duration and the budget below bound the factor further.
+const MAX_ZOOM_FACTOR: u32 = 16;
+
+/// Largest transform the widening plans, in points.
+const MAX_TRANSFORM: usize = 65536;
+
+/// Transform points computed per second the widening may ask for. The transform runs once per line on the interface thread; this bound is about a quarter of one core.
+const TRANSFORM_POINTS_PER_S: f32 = 8.0e6;
+
+/// Samples consumed per line: the hop the stated speed asks for, bounded by the overlap ceiling of the stated transform size.
+fn planned_hop(settings: &Settings, sample_rate: u32, base: usize) -> usize {
+    let lines = settings.waterfall.scroll_lines_per_second.max(1.0);
+    let from_rate = (sample_rate as f32 / lines).round().max(1.0) as usize;
+    let ceiling = ((base as f32) * (1.0 - settings.dsp.overlap_percent as f32 / 100.0))
+        .round()
+        .max(32.0) as usize;
+    from_rate.min(ceiling).clamp(32, base)
+}
 
 /// Longest window the widening will plan, in seconds.
 /// A bound on the factor alone is not enough, because the factor multiplies whatever the operator stated: an eight thousand point transform widened four times spans nearly three seconds at the decoder rate, and a line that integrates three seconds shows a keyed station as a continuous carrier.
@@ -37,8 +53,8 @@ fn waterfall_columns(settings: &Settings) -> u32 {
     if stated > 0 {
         return stated.clamp(256, 16384);
     }
-    // Twice the stated width when the magnification widens the transform, so the history is not the coarser of the two surfaces at the magnification the widening exists for. Not the whole factor: the trace reads the bins directly and gains all of it, while the history is already at about one stored column per pixel by then, and the texture cannot be resized once the session has started.
-    let boost = if settings.dsp.zoom_resolution { 2 } else { 1 };
+    // Four times the stated width when the magnification widens the transform, up to the texture limit below. The trace reads the bins directly and gains the whole widening factor; the history is bounded by the texture, which covers the full span and cannot be resized once the session has started.
+    let boost = if settings.dsp.zoom_resolution { 4 } else { 1 };
     (settings.dsp.fft_size * boost).clamp(1024, 16384)
 }
 
@@ -206,13 +222,8 @@ fn plan(settings: &Settings, sample_rate: u32) -> (usize, usize) {
     let base = (settings.dsp.fft_size as usize).max(64).next_power_of_two();
     let size = (base * zoom_factor(settings, sample_rate) as usize).min(65536);
 
-    let lines = settings.waterfall.scroll_lines_per_second.max(1.0);
-    let from_rate = (sample_rate as f32 / lines).round().max(1.0) as usize;
-    // Against the stated size rather than the widened one, see the note above.
-    let ceiling = ((base as f32) * (1.0 - settings.dsp.overlap_percent as f32 / 100.0))
-        .round()
-        .max(32.0) as usize;
-    let hop = from_rate.min(ceiling).clamp(32, base);
+    // Planned against the stated size, not the widened one, see the note above.
+    let hop = planned_hop(settings, sample_rate, base);
     (size, hop)
 }
 
@@ -227,11 +238,19 @@ fn zoom_factor(settings: &Settings, sample_rate: u32) -> u32 {
     let longest = (MAX_WINDOW_SECONDS * sample_rate.max(1) as f32) as usize;
     let zoom = settings.waterfall.zoom.max(1.0);
 
+    // Budget: the transform runs once per line, so its size times the line rate is bounded.
+    let lines = sample_rate.max(1) as f32 / planned_hop(settings, sample_rate, base) as f32;
     let mut factor = 1u32;
-    while factor < MAX_ZOOM_FACTOR
-        && (factor as f32) * 2.0 <= zoom
-        && base * (factor as usize) * 2 <= longest
-    {
+    loop {
+        let next = base * (factor as usize) * 2;
+        let fits = factor < MAX_ZOOM_FACTOR
+            && (factor as f32) * 2.0 <= zoom
+            && next <= longest
+            && next <= MAX_TRANSFORM
+            && next as f32 * lines <= TRANSFORM_POINTS_PER_S;
+        if !fits {
+            break;
+        }
         factor *= 2;
     }
     factor

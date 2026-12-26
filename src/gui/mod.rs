@@ -274,6 +274,8 @@ pub struct Ui {
     hot: u64,
     active: u64,
     focus: u64,
+    /// Slider that last had the pointer over it while it held the focus. The wheel belongs to it while both still hold, and the list around it does not scroll.
+    wheel_claim: u64,
     /// True while the focused widget consumes character input.
     focus_is_text: bool,
     /// Focusable identities of the previous frame, in declaration order.
@@ -357,6 +359,7 @@ impl Ui {
             hot: 0,
             active: 0,
             focus: 0,
+            wheel_claim: 0,
             focus_is_text: false,
             focus_order: Vec::with_capacity(256),
             scope_depth: 0,

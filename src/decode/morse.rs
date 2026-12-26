@@ -8,7 +8,7 @@
 //! The level windows are never discarded when the speed estimate moves. The estimate moves on every accepted element while traffic is being read, and a discarded window means the levels are unknown until it refills, during which the detector has to stay shut and reports no signal to noise ratio at all. The window length is therefore a count of the most recent entries in a ring of fixed capacity: changing it costs nothing and loses nothing.
 //! Window length is the single most consequential number here, because it fixes the noise bandwidth and the time resolution at once and the two pull in opposite directions. It follows the requested bandwidth and is then capped so it never exceeds a third of a dot at the working speed. The cap uses the working speed rather than the upper speed limit: the limit only bounds where the speed tracker may go, and sizing the filter for it leaves the detector several hundred hertz wide, which admits every neighbouring carrier and throws away the selectivity the filter exists to provide.
 
-use crate::config::settings::{MorseSettings, TextCase};
+use crate::config::settings::{MorseAlphabet, MorseSettings, TextCase};
 use crate::dsp::receiver::iq::Complex;
 
 use super::tone::{amp_to_db, coefficient, ToneBank};
@@ -79,6 +79,103 @@ const PROSIGNS: &[(&str, &str)] = &[
     ("........", "<ERR>"),
     ("-.--.-.", "<KN>"),
 ];
+
+/// Latin letter and the Russian letter sent with the same pattern, as upper case code points U+0410 to U+042F.
+const RUSSIAN_PAIRS: &[(char, char)] = &[
+    ('A', '\u{0410}'), ('B', '\u{0411}'), ('W', '\u{0412}'), ('G', '\u{0413}'),
+    ('D', '\u{0414}'), ('E', '\u{0415}'), ('V', '\u{0416}'), ('Z', '\u{0417}'),
+    ('I', '\u{0418}'), ('J', '\u{0419}'), ('K', '\u{041A}'), ('L', '\u{041B}'),
+    ('M', '\u{041C}'), ('N', '\u{041D}'), ('O', '\u{041E}'), ('P', '\u{041F}'),
+    ('R', '\u{0420}'), ('S', '\u{0421}'), ('T', '\u{0422}'), ('U', '\u{0423}'),
+    ('F', '\u{0424}'), ('H', '\u{0425}'), ('C', '\u{0426}'), ('Q', '\u{0429}'),
+    ('Y', '\u{042B}'), ('X', '\u{042C}'),
+];
+
+/// Russian letters whose pattern the base table does not hold: che, sha, hard sign, e, yu, ya.
+const RUSSIAN_EXTRA: &[(&str, char)] = &[
+    ("---.", '\u{0427}'),
+    ("----", '\u{0428}'),
+    ("--.--", '\u{042A}'),
+    ("..-..", '\u{042D}'),
+    ("..--", '\u{042E}'),
+    (".-.-", '\u{042F}'),
+];
+
+/// Accented letters of the european alphabet: A, O and U with diaeresis, E with acute, A with ring, N with tilde.
+const EUROPEAN_EXTRA: &[(&str, char)] = &[
+    (".-.-", '\u{00C4}'),
+    ("---.", '\u{00D6}'),
+    ("..--", '\u{00DC}'),
+    ("..-..", '\u{00C9}'),
+    (".--.-", '\u{00C5}'),
+    ("--.--", '\u{00D1}'),
+];
+
+/// Patterns an alphabet holds beyond the base table.
+fn extra_table(alphabet: MorseAlphabet) -> &'static [(&'static str, char)] {
+    match alphabet {
+        MorseAlphabet::Latin => &[],
+        MorseAlphabet::Russian => RUSSIAN_EXTRA,
+        MorseAlphabet::European => EUROPEAN_EXTRA,
+    }
+}
+
+/// Character a pattern stands for in an alphabet, upper case.
+/// Russian: a pattern of the base table prints the Russian letter paired with its Latin one; digits and punctuation have no pair and print as they are.
+fn lookup(alphabet: MorseAlphabet, pattern: &str) -> Option<char> {
+    if let Some(&(_, ch)) = extra_table(alphabet).iter().find(|&&(p, _)| p == pattern) {
+        return Some(ch);
+    }
+    let base = TABLE.iter().find(|&&(p, _)| p == pattern).map(|&(_, ch)| ch)?;
+    if alphabet != MorseAlphabet::Russian {
+        return Some(base);
+    }
+    let paired = RUSSIAN_PAIRS.iter().find(|&&(latin, _)| latin == base).map(|&(_, russian)| russian);
+    Some(paired.unwrap_or(base))
+}
+
+/// Text with every Russian letter replaced by the Latin letter sent with the same pattern.
+/// Use: a call sign keyed while the russian alphabet is selected prints in Cyrillic, and the call sign scan needs the Latin form. Letters without a Latin twin stay, so a token holding one is not read as a call.
+pub fn latin_form(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_string();
+    }
+    text.chars()
+        .map(|c| {
+            let upper = c.to_uppercase().next().unwrap_or(c);
+            let twin = RUSSIAN_PAIRS.iter().find(|&&(_, russian)| russian == upper);
+            twin.map(|&(latin, _)| latin).unwrap_or(c)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod alphabet_tests {
+    use super::*;
+
+    #[test]
+    fn extras_take_no_pattern_of_the_base_table() {
+        for alphabet in [MorseAlphabet::Russian, MorseAlphabet::European] {
+            for &(pattern, _) in extra_table(alphabet) {
+                assert!(TABLE.iter().all(|&(p, _)| p != pattern), "{} is a base pattern", pattern);
+                assert!(PROSIGNS.iter().all(|&(p, _)| p != pattern), "{} is a prosign", pattern);
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_keyed_under_the_russian_alphabet_reads_back_in_latin() {
+        assert_eq!(RUSSIAN_PAIRS.len(), 26);
+        let patterns = ["..-", ".-", "...--", "-..-", "-.--", "--.."];
+        let printed: String = patterns
+            .iter()
+            .map(|p| lookup(MorseAlphabet::Russian, p).expect("pattern of the base table"))
+            .collect();
+        assert!(!printed.is_ascii());
+        assert_eq!(latin_form(&printed), "UA3XYZ");
+        assert_eq!(latin_form(&printed.to_lowercase()), "UA3XYZ");
+    }
+}
 
 /// Dash length assumed before one has been measured, in units.
 const NOMINAL_DASH_UNITS: f32 = 3.0;
@@ -259,9 +356,9 @@ pub struct KeyingStats {
 /// Share of random patterns of each length that the alphabet happens to hold.
 /// The one figure that makes the match rate mean anything. Every pattern of one, two or three elements is a letter: two of two, four of four and eight of eight, so a decoder assembling noise into short patterns finds all of them in the table and reports a perfect match rate on an empty band. Twelve of the sixteen four element patterns are letters, about half of the thirty two five element ones, and a fifth of the six element ones; past that the table is nearly empty and a match is real evidence.
 /// Counted from the table rather than stated, so a correction to the alphabet corrects this with it. The procedural signals are counted whether or not they are being printed, which raises the chance slightly and is the safe direction: it can only make the resulting figure more conservative.
-fn chance_table() -> [f32; MAX_PATTERN + 1] {
+fn chance_table(alphabet: MorseAlphabet) -> [f32; MAX_PATTERN + 1] {
     let mut counts = [0u32; MAX_PATTERN + 1];
-    for &(pattern, _) in TABLE {
+    for &(pattern, _) in TABLE.iter().chain(extra_table(alphabet)) {
         if pattern.len() <= MAX_PATTERN {
             counts[pattern.len()] += 1;
         }
@@ -839,6 +936,8 @@ pub struct MorseDecoder {
     duty_avg: f32,
     /// Share of random patterns of each length the alphabet holds.
     chance: [f32; MAX_PATTERN + 1],
+    /// Alphabet the chance table was counted for.
+    alphabet: MorseAlphabet,
     /// Decayed counters behind the quality figure.
     /// Three rather than two, and the third is what makes the figure mean anything. A raw match rate is not evidence: every pattern up to three elements is in the table, so noise assembling short patterns scores a hundred per cent on an empty band. The expectation counter accumulates what a random stream would have matched, and the quality is the excess over it, which reads nought on noise by construction.
     matched: f32,
@@ -917,7 +1016,8 @@ impl MorseDecoder {
             space_emitted: true,
             char_flushed: true,
             duty_avg: 0.0,
-            chance: chance_table(),
+            chance: chance_table(cfg.alphabet),
+            alphabet: cfg.alphabet,
             matched: 0.0,
             expected: 0.0,
             counted: 0.0,
@@ -1083,6 +1183,12 @@ impl MorseDecoder {
     pub fn feed(&mut self, input: &[Complex], cfg: &MorseSettings) {
         // The working speed is what the filter falls back to whenever the tracked estimate is not credible, so it follows the control even while automatic tracking is on.
         self.nominal_dot = 1.2 / working_wpm(cfg);
+
+        // The share of patterns that match by chance depends on the alphabet: the russian one holds every pattern of four elements.
+        if cfg.alphabet != self.alphabet {
+            self.alphabet = cfg.alphabet;
+            self.chance = chance_table(cfg.alphabet);
+        }
 
         // A manual speed is applied here rather than at construction, so moving the control takes effect without rebuilding the detector.
         if !cfg.auto_speed {
@@ -1336,7 +1442,7 @@ impl MorseDecoder {
         } else {
             None
         };
-        let letter = TABLE.iter().find(|&&(p, _)| p == pattern).map(|&(_, ch)| ch);
+        let letter = lookup(cfg.alphabet, &pattern);
         let found = prosign.is_some() || letter.is_some();
 
         // Decay applies on every decision, so the figures track the recent past rather than the whole session.
@@ -1380,7 +1486,7 @@ impl MorseDecoder {
             Some(ch) => {
                 let ch = match cfg.output_case {
                     TextCase::Upper => ch.to_ascii_uppercase(),
-                    TextCase::Lower => ch.to_ascii_lowercase(),
+                    TextCase::Lower => ch.to_lowercase().next().unwrap_or(ch),
                     TextCase::AsReceived => ch,
                 };
                 self.out.push(ch);

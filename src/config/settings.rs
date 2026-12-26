@@ -179,6 +179,13 @@ config_enum!(TextCase {
     AsReceived => "as_received",
 } default Upper);
 
+/// Alphabet the keying decoder prints in. The patterns on the air are the same for every alphabet, so the choice cannot be derived from the signal.
+config_enum!(MorseAlphabet {
+    Latin => "latin",
+    Russian => "russian",
+    European => "european",
+} default Latin);
+
 config_enum!(RttyAlphabet {
     Baudot => "baudot",
     Ascii => "ascii",
@@ -1650,11 +1657,11 @@ impl SectionIo for DspSettings {
         ini.set_enum(s, "fft_window", self.fft_window);
         ini.set_f32(s, "kaiser_beta", self.kaiser_beta);
         ini.set_u32(s, "overlap_percent", self.overlap_percent);
-        ini.comment(s, "zoom_resolution widens the transform with the magnification, up to four");
-        ini.comment(s, "times, in steps of two so it is replanned at three magnifications rather");
+        ini.comment(s, "zoom_resolution widens the transform with the magnification, up to sixteen");
+        ini.comment(s, "times within a processing budget, in steps of two so it is replanned rather");
         ini.comment(s, "than on every notch. The line rate does not change: the hop follows the");
         ini.comment(s, "speed setting and the overlap only bounds it, so a wider transform raises");
-        ini.comment(s, "that bound. It also doubles the stored waterfall width, which is the");
+        ini.comment(s, "that bound. It also quadruples the stored waterfall width, which is the");
         ini.comment(s, "memory cost.");
         ini.set_bool(s, "zoom_resolution", self.zoom_resolution);
         //ini.comment(s, "gpu_fft moves the transform to a compute shader.");
@@ -2014,6 +2021,8 @@ pub struct MorseSettings {
     pub word_gap_factor: f32,
     pub farnsworth_aware: bool,
     pub output_case: TextCase,
+    /// Alphabet a decoded pattern is printed in.
+    pub alphabet: MorseAlphabet,
     pub show_prosigns: bool,
     /// Insert a marker when the decoder loses sync.
     pub mark_dropouts: bool,
@@ -2047,6 +2056,7 @@ impl Default for MorseSettings {
             word_gap_factor: 5.0,
             farnsworth_aware: true,
             output_case: TextCase::Upper,
+            alphabet: MorseAlphabet::Latin,
             show_prosigns: true,
             mark_dropouts: false,
         }
@@ -2084,6 +2094,7 @@ impl SectionIo for MorseSettings {
             word_gap_factor: ini.get_f32_clamped(Self::NAME, "word_gap_factor", d.word_gap_factor, 3.0, 12.0),
             farnsworth_aware: ini.get_bool(Self::NAME, "farnsworth_aware", d.farnsworth_aware),
             output_case: ini.get_enum(Self::NAME, "output_case", d.output_case),
+            alphabet: ini.get_enum(Self::NAME, "alphabet", d.alphabet),
             show_prosigns: ini.get_bool(Self::NAME, "show_prosigns", d.show_prosigns),
             mark_dropouts: ini.get_bool(Self::NAME, "mark_dropouts", d.mark_dropouts),
         }
@@ -2139,6 +2150,11 @@ impl SectionIo for MorseSettings {
         ini.set_bool(s, "farnsworth_aware", self.farnsworth_aware);
         ini.comment(s, "output_case: upper, lower, as_received.");
         ini.set_enum(s, "output_case", self.output_case);
+        ini.comment(s, "alphabet: latin, russian, european. russian prints the Cyrillic letter");
+        ini.comment(s, "sent with each pattern and adds the six letters that have no Latin twin;");
+        ini.comment(s, "european adds six accented letters. Digits and punctuation stay");
+        ini.comment(s, "international in all three.");
+        ini.set_enum(s, "alphabet", self.alphabet);
         ini.set_bool(s, "show_prosigns", self.show_prosigns);
         ini.set_bool(s, "mark_dropouts", self.mark_dropouts);
     }

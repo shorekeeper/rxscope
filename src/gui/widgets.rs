@@ -449,7 +449,11 @@ impl<'a> Frame<'a> {
         let rect = self.ui.prev_rect(id);
 
         let wheel = self.ui.input.wheel;
-        if wheel != 0.0 && self.ui.hovered(id, rect) {
+        // Claim: a focused slider under the pointer takes the wheel. The claim is tested rather than cleared: it holds only while that slider has the focus and the pointer.
+        let (mx, my) = self.ui.input.mouse;
+        let claim = self.ui.wheel_claim;
+        let claimed = claim != 0 && claim == self.ui.focus && self.ui.prev_rect(claim).contains(mx, my);
+        if wheel != 0.0 && !claimed && self.ui.hovered(id, rect) {
             let step = self.ui.m(self.ui.theme.row_height * 3.0);
             let content = self.ui.retained_of(id).content;
             let max = (content - rect.h).max(0.0);
@@ -1134,7 +1138,12 @@ impl<'a> Frame<'a> {
         }
 
         let wheel = self.ui.input.wheel;
-        if hovered && wheel != 0.0 {
+        // Wheel: acts on the slider that holds the focus only. Without the condition, scrolling the panel changes every slider the pointer passes over.
+        let wheel_here = hovered && self.ui.focus == id;
+        if wheel_here {
+            self.ui.wheel_claim = id;
+        }
+        if wheel_here && wheel != 0.0 {
             let notch = wheel_step(range, step) * speed;
             let mut next = quantize((*value + wheel * notch).clamp(min, max), min, step);
             next = detent_zero(next, min, max, notch * 0.5);

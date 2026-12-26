@@ -1398,7 +1398,7 @@ impl App {
         let mut pending: Vec<(String, f32)> = Vec::new();
         for line in self.decode.log.pending() {
             if !line.text.is_empty() {
-                pending.push((line.text.clone(), line.hz));
+                pending.push((crate::decode::morse::latin_form(&line.text), line.hz));
             }
         }
 
@@ -1408,7 +1408,7 @@ impl App {
         if fresh > 0 {
             let take = fresh.min(self.decode.log.len() as u64) as usize;
             for line in self.decode.log.lines().rev().take(take) {
-                finished.push((line.text.clone(), line.hz));
+                finished.push((crate::decode::morse::latin_form(&line.text), line.hz));
             }
         }
         self.lines_scanned = appended;

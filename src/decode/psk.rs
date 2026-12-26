@@ -34,6 +34,12 @@ const NOISE_CLUSTERING: f32 = 0.6366;
 /// Time constant of the published averages, in symbols.
 const STATS_SYMBOLS: f32 = 24.0;
 
+/// Share of symbols that are reversals at which the reversal evidence counts in full. Text reverses on about half its symbols and an idle on all of them; a carrier without phase modulation reverses on none.
+const REVERSALS_FULL: f32 = 0.15;
+
+/// Relative spread of the magnitude at the sampling instants at which the envelope counts as not steady at all. Noise reads about 0.52 and on-off keying above that; a phase modulated carrier reads near nought.
+const SPREAD_NONE: f32 = 0.5;
+
 /// What the interface reads out of the demodulator.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PskStats {
@@ -102,6 +108,10 @@ pub struct PskDecoder {
     alphabet: Alphabet,
 
     level: f32,
+    /// Running mean of the squared magnitude at the sampling instants.
+    level_sq: f32,
+    /// Running share of symbols whose phase reversed.
+    reversals: f32,
     clustering: f32,
     lock: f32,
     stats: PskStats,
@@ -163,6 +173,8 @@ impl PskDecoder {
             zeros: 0,
             alphabet: Alphabet::new(),
             level: 0.0,
+            level_sq: 0.0,
+            reversals: 0.0,
             clustering: NOISE_CLUSTERING,
             lock: 0.0,
             stats: PskStats::default(),
@@ -371,9 +383,17 @@ impl PskDecoder {
         // How tightly the phase sits at nought or pi. Rescaled against what noise produces, so the published figure reads as nought on an empty band rather than as six tenths.
         let clustered = (d.re.abs() / scale).clamp(0.0, 1.0);
         self.clustering += smoothing * (clustered - self.clustering);
-        self.stats.quality = ((self.clustering - NOISE_CLUSTERING)
-            / (1.0 - NOISE_CLUSTERING))
-            .clamp(0.0, 1.0);
+        // Reversals: an unmodulated carrier clusters perfectly and decodes as runs of ones, and every short run of ones is a code of the alphabet. The share of reversals separates it from a modulated carrier.
+        self.reversals += smoothing * (f32::from(d.re < 0.0) - self.reversals);
+        // Envelope: the magnitude at the sampling instants is steady for this format and switches between two levels under on-off keying.
+        self.level_sq += smoothing * (magnitude * magnitude - self.level_sq);
+        let spread =
+            (self.level_sq - self.level * self.level).max(0.0).sqrt() / self.level.max(1e-9);
+        let steady = (1.0 - spread / SPREAD_NONE).clamp(0.0, 1.0);
+        let modulated = (self.reversals / REVERSALS_FULL).clamp(0.0, 1.0);
+        let clustering =
+            ((self.clustering - NOISE_CLUSTERING) / (1.0 - NOISE_CLUSTERING)).clamp(0.0, 1.0);
+        self.stats.quality = clustering * modulated * steady;
 
         // Frequency correction. The sign of the symbol is folded out first, which is what bounds the range to a quarter of the symbol rate.
         if cfg.afc {

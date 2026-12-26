@@ -1984,6 +1984,8 @@ fn section_cw_decoder(
         f.hint("hint.cw_quality");
         f.readout("field.cw.confidence", &format!("{:.0} %", status.decoder.cw_confidence * 100.0));
         f.enum_combo("field.cw.case", &mut settings.morse.output_case);
+        f.enum_combo("field.cw.alphabet", &mut settings.morse.alphabet);
+        f.hint("hint.cw_alphabet");
         f.toggle("field.cw.prosigns", &mut settings.morse.show_prosigns);
 
         f.end_disabled();
