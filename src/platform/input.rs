@@ -1,7 +1,5 @@
 //! OS independent input and window event vocabulary.
-//!
-//! Coordinates are physical pixels relative to the client area top left.
-//! The GUI layer divides them by the DPI scale to get layout units.
+//! Coordinates are physical pixels relative to the client area top left. The GUI layer divides them by the DPI scale to get layout units.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseButton {
@@ -60,12 +58,10 @@ pub enum Event {
     Resized { width: u32, height: u32 },
     /// User pressed the close button or Alt+F4.
     CloseRequested,
-    /// Window went to or came back from the minimized state. The renderer
-    /// stops submitting work while minimized.
+    /// Window went to or came back from the minimized state. The renderer stops submitting work while minimized.
     Minimized(bool),
     Focus(bool),
-    /// Interactive move or resize started or ended. Used to throttle the
-    /// heavy waterfall path during a drag.
+    /// Interactive move or resize started or ended. Used to throttle the heavy waterfall path during a drag.
     ModalResize(bool),
     MouseMove { x: f32, y: f32, mods: Modifiers },
     MouseButton { button: MouseButton, pressed: bool, x: f32, y: f32, mods: Modifiers },

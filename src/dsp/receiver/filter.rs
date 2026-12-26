@@ -1,66 +1,22 @@
 //! Complex bandpass with independent edges, attached to a tuning point.
-//!
-//! ## Two things, not one
-//!
-//! The tuning point says what is being received: it is carried into the mixer
-//! and is therefore the frequency that ends up at baseband nought. The edges
-//! say how much of the neighbourhood comes with it, and they are measured from
-//! the tuning point rather than from the edge of the digitized band.
-//!
-//! Splitting them is what makes a passband shift and a retune different
-//! actions. Moving both edges together moves the mixer, and the detector moves
-//! its reference by the same amount, so what survives changes while what
-//! survives keeps its pitch: that is a passband control. Moving the tuning
-//! point moves the mixer alone, so a given signal changes pitch: that is
-//! tuning. With one number doing both jobs only the second behaviour exists,
-//! and the filter becomes a swept oscillator that happens to pass noise.
-//!
-//! ## Why the edges are separate from each other
-//!
-//! They are moved for different reasons. The lower edge is raised to escape hum
-//! and the rumble of a fading path; the upper edge is lowered to escape a
-//! neighbouring station. Coupling them through a centre means every adjustment
-//! of one disturbs the other, and an operator working a crowded band spends the
-//! whole time correcting the correction.
-//!
-//! ## How the edges become a filter
-//!
-//! A complex signal is mixed down by the tuning point plus the midpoint of the
-//! two edges, and then passed through a real lowpass whose cutoff is half their
-//! separation. On a complex signal that lowpass is one sided: it keeps a band
-//! from minus the cutoff to plus the cutoff around the new origin, which after
-//! the mixing is exactly the band between the two stated edges. There is no
-//! second image to remove, which is what makes an asymmetric passband
-//! expressible at all.
-//!
-//! The mixer runs on a phase accumulator with the sine and cosine computed per
-//! sample rather than on a rotating vector recurrence. A recurrence drifts in
-//! amplitude and has to be renormalized, and at the rates in use the
-//! transcendentals cost a fraction of a percent of a core.
-//!
-//! The coefficient table depends on the width alone, so a retune and a shift
-//! cost one division each. Only a change of width replans, which is what keeps
-//! a slider being dragged from rebuilding five hundred taps per frame.
+//! Two things, not one: The tuning point says what is being received: it is carried into the mixer and is therefore the frequency that ends up at baseband nought. The edges say how much of the neighbourhood comes with it, and they are measured from the tuning point rather than from the edge of the digitized band.
+//! Splitting them is what makes a passband shift and a retune different actions. Moving both edges together moves the mixer, and the detector moves its reference by the same amount, so what survives changes while what survives keeps its pitch: that is a passband control. Moving the tuning point moves the mixer alone, so a given signal changes pitch: that is tuning. With one number doing both jobs only the second behaviour exists, and the filter becomes a swept oscillator that happens to pass noise.
+//! The edges are separate from each other: They are moved for different reasons. The lower edge is raised to escape hum and the rumble of a fading path; the upper edge is lowered to escape a neighbouring station. Coupling them through a centre means every adjustment of one disturbs the other, and an operator working a crowded band spends the whole time correcting the correction.
+//! How the edges become a filter: A complex signal is mixed down by the tuning point plus the midpoint of the two edges, and then passed through a real lowpass whose cutoff is half their separation. On a complex signal that lowpass is one sided: it keeps a band from minus the cutoff to plus the cutoff around the new origin, which after the mixing is exactly the band between the two stated edges. There is no second image to remove, which is what makes an asymmetric passband expressible at all.
+//! The mixer runs on a phase accumulator with the sine and cosine computed per sample rather than on a rotating vector recurrence. A recurrence drifts in amplitude and has to be renormalized, and at the rates in use the transcendentals cost a fraction of a percent of a core.
+//! The coefficient table depends on the width alone, so a retune and a shift cost one division each. Only a change of width replans, which is what keeps a slider being dragged from rebuilding five hundred taps per frame.
 
 use super::iq::Complex;
 
 /// Longest lowpass the planner will build.
-///
-/// A filter this long already places its transition band inside a few hertz at
-/// the decoder rate, and its group delay is a fortieth of a second, which is
-/// where an operator starts to hear the delay between a key click and the
-/// display.
+/// A filter this long already places its transition band inside a few hertz at the decoder rate, and its group delay is a fortieth of a second, which is where an operator starts to hear the delay between a key click and the display.
 const MAX_TAPS: usize = 511;
 
 /// Shortest, so a wide filter still has a defined shape.
 const MIN_TAPS: usize = 15;
 
 /// Transition width, as a fraction of the passband half width.
-///
-/// A quarter keeps the skirt steep enough to reject an adjacent signal without
-/// making the filter so long that the keying it passes is smeared. Below a
-/// floor in hertz it stops shrinking, because a narrow filter would otherwise
-/// demand a tap count that grows without bound.
+/// A quarter keeps the skirt steep enough to reject an adjacent signal without making the filter so long that the keying it passes is smeared. Below a floor in hertz it stops shrinking, because a narrow filter would otherwise demand a tap count that grows without bound.
 const TRANSITION_FRACTION: f32 = 0.25;
 const TRANSITION_FLOOR_HZ: f32 = 40.0;
 
@@ -80,13 +36,12 @@ pub struct Bandpass {
     half_width_hz: f32,
 
     taps: Vec<f32>,
-    /// Delay line, complex, indexed by one ring position so the convolution
-    /// reads both parts together.
+    /// Delay line, complex, twice the filter length.
+    /// Every sample is stored at the ring position and again one filter length above it, so the samples the taps reach always form one straight run starting at the ring position. The convolution then needs no wrapped index, which would be a division per tap per sample.
     history: Vec<Complex>,
     pos: usize,
 
-    /// Phase of the mixer, kept in double so a long run does not accumulate a
-    /// visible error before the wrap.
+    /// Phase of the mixer, kept in double so a long run does not accumulate a visible error before the wrap.
     phase: f64,
     step: f64,
 }
@@ -115,10 +70,7 @@ impl Bandpass {
     }
 
     /// Distance from the tuning point to the middle of the passband.
-    ///
-    /// What the detector has to put back. The tuning point itself is not put
-    /// back, and that is precisely the point: the audio a detector produces is
-    /// the offset from the tuning point, not from the edge of the band.
+    /// What the detector has to put back. The tuning point itself is not put back, and that is precisely the point: the audio a detector produces is the offset from the tuning point, not from the edge of the band.
     pub fn rel_centre_hz(&self) -> f32 {
         self.rel_centre_hz
     }
@@ -134,16 +86,8 @@ impl Bandpass {
     }
 
     /// Places the passband.
-    ///
-    /// The edges are relative to the tuning point. A retune or a shift changes
-    /// the mixer alone and is applied at once; only a change of width replans
-    /// the coefficients, and a change too small to alter the plan is ignored so
-    /// a slider being dragged does not rebuild the table on every frame.
-    ///
-    /// The delay line is kept across a retune. It holds the previous band, so a
-    /// retune releases a filter length of the old one into the new; that is a
-    /// few tens of milliseconds and it sounds like the sweep of a real dial,
-    /// whereas clearing it produces a click on every step of a tuning gesture.
+    /// The edges are relative to the tuning point. A retune or a shift changes the mixer alone and is applied at once; only a change of width replans the coefficients, and a change too small to alter the plan is ignored so a slider being dragged does not rebuild the table on every frame.
+    /// The delay line is kept across a retune. It holds the previous band, so a retune releases a filter length of the old one into the new; that is a few tens of milliseconds and it sounds like the sweep of a real dial, whereas clearing it produces a click on every step of a tuning gesture.
     pub fn set_band(&mut self, tune_hz: f32, low_hz: f32, high_hz: f32) {
         let nyquist = self.rate * 0.5;
         let tune = tune_hz.clamp(-nyquist, nyquist);
@@ -153,10 +97,7 @@ impl Bandpass {
         let rel_centre = (low + high) * 0.5;
         let half_width = ((high - low) * 0.5).clamp(MIN_WIDTH_HZ * 0.5, nyquist);
 
-        // The mixer is clamped rather than the edges: an operator who pushed the
-        // band past the Nyquist frequency asked for something the transform
-        // cannot represent, and folding it back is more informative than
-        // silently narrowing the passband they were setting.
+        // The mixer is clamped rather than the edges: an operator who pushed the band past the Nyquist frequency asked for something the transform cannot represent, and folding it back is more informative than silently narrowing the passband they were setting.
         let mixer = (tune + rel_centre).clamp(-nyquist, nyquist);
 
         self.tune_hz = tune;
@@ -180,9 +121,7 @@ impl Bandpass {
         self.half_width_hz = half_width;
         let transition = (half_width * TRANSITION_FRACTION).max(TRANSITION_FLOOR_HZ);
 
-        // A windowed sinc of length four over the normalized transition width
-        // places the stopband of a Blackman window at about seventy five
-        // decibels, which is below the noise of any receiver this will meet.
+        // A windowed sinc of length four over the normalized transition width places the stopband of a Blackman window at about seventy five decibels, which is below the noise of any receiver this will meet.
         let normalized = transition / self.rate;
         let mut n = (4.0 / normalized.max(1e-4)).ceil() as usize;
         if n % 2 == 0 {
@@ -209,8 +148,7 @@ impl Bandpass {
             sum += v;
             self.taps.push(v as f32);
         }
-        // Unity gain at the centre of the passband, so changing the width does
-        // not change the level and the gain control has nothing to chase.
+        // Unity gain at the centre of the passband, so changing the width does not change the level and the gain control has nothing to chase.
         if sum.abs() > 1e-12 {
             let k = (1.0 / sum) as f32;
             for tap in self.taps.iter_mut() {
@@ -218,10 +156,9 @@ impl Bandpass {
             }
         }
 
-        // The delay line is resized rather than merely cleared, and only here,
-        // where its length genuinely changed.
+        // The delay line is resized rather than merely cleared, and only here, where its length genuinely changed.
         self.history.clear();
-        self.history.resize(n, Complex::default());
+        self.history.resize(n * 2, Complex::default());
         self.pos = 0;
     }
 
@@ -234,14 +171,10 @@ impl Bandpass {
     }
 
     /// Filters one sample and returns the baseband result.
-    ///
-    /// Centred on the middle of the passband rather than on the tuning point.
-    /// Restoring the offset from the tuning point is the business of the
-    /// detector, and keeping it there is what makes a passband shift silent.
+    /// Centred on the middle of the passband rather than on the tuning point. Restoring the offset from the tuning point is the business of the detector, and keeping it there is what makes a passband shift silent.
     #[inline]
     pub fn sample(&mut self, z: Complex) -> Complex {
-        // Mix down. The phase is advanced first and wrapped, so it never grows
-        // large enough for the sine to lose precision.
+        // Mix down. The phase is advanced first and wrapped, so it never grows large enough for the sine to lose precision.
         self.phase -= self.step;
         if self.phase < -std::f64::consts::TAU {
             self.phase += std::f64::consts::TAU;
@@ -251,15 +184,16 @@ impl Bandpass {
         let (s, c) = (self.phase.sin() as f32, self.phase.cos() as f32);
         let mixed = z.mul(Complex::new(c, s));
 
+        let n = self.taps.len();
         self.history[self.pos] = mixed;
-        self.pos = (self.pos + 1) % self.history.len();
+        self.history[self.pos + n] = mixed;
+        self.pos = (self.pos + 1) % n;
 
-        let n = self.history.len();
+        // Oldest to newest in one run; the taps walk it from the newest end, in the order a wrapped index would have visited the samples.
+        let recent = &self.history[self.pos..self.pos + n];
         let mut re = 0.0f32;
         let mut im = 0.0f32;
-        for (k, &tap) in self.taps.iter().enumerate() {
-            let at = (self.pos + n - 1 - k) % n;
-            let h = self.history[at];
+        for (&tap, h) in self.taps.iter().zip(recent.iter().rev()) {
             re += tap * h.re;
             im += tap * h.im;
         }
@@ -295,9 +229,7 @@ mod tests {
         peak
     }
 
-    /// Pitch a tone comes out at, taken from the zero crossings of the
-    /// demodulated audio. Coarse on purpose: the question is whether the pitch
-    /// moved, not what it is to the hertz.
+    /// Pitch a tone comes out at, taken from the zero crossings of the demodulated audio. Coarse on purpose: the question is whether the pitch moved, not what it is to the hertz.
     fn pitch(tune: f32, low: f32, high: f32, hz: f32) -> f32 {
         let rate = 12_000u32;
         let mut front = IqFront::new();
@@ -338,9 +270,7 @@ mod tests {
         assert!(outside < 0.02, "stopband leakage {:.4}", outside);
     }
 
-    /// The reason the edges are separate. A passband that is not symmetric
-    /// about anything has to reject on one side while passing close by on the
-    /// other, which a centre and a width cannot express.
+    /// The reason the edges are separate. A passband that is not symmetric about anything has to reject on one side while passing close by on the other, which a centre and a width cannot express.
     #[test]
     fn the_two_edges_move_independently() {
         assert!(response(0.0, 800.0, 1100.0, 950.0) > 0.9);
@@ -356,10 +286,7 @@ mod tests {
         assert!(response(3000.0, 300.0, 2700.0, 1500.0) < 0.05);
     }
 
-    /// A passband shift is not a retune. Moving both edges changes what
-    /// survives and leaves the pitch of what survives alone; that is what an
-    /// intermediate frequency shift does on a receiver, and it is the property
-    /// a single absolute passband cannot have.
+    /// A passband shift is not a retune. Moving both edges changes what survives and leaves the pitch of what survives alone; that is what an intermediate frequency shift does on a receiver, and it is the property a single absolute passband cannot have.
     #[test]
     fn shifting_the_passband_leaves_the_pitch_alone() {
         let narrow = pitch(1000.0, 300.0, 1500.0, 1900.0);

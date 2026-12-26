@@ -1,8 +1,5 @@
 //! Buffer allocation helpers.
-//!
-//! One allocation per buffer. That is acceptable because the renderer creates a
-//! handful of long lived buffers and never allocates per object; a suballocator
-//! only pays for itself once the second pattern appears.
+//! One allocation per buffer. That is acceptable because the renderer creates a handful of long lived buffers and never allocates per object; a suballocator only pays for itself once the second pattern appears.
 
 use std::ffi::c_void;
 
@@ -52,8 +49,7 @@ impl Buffer {
             (device.fns.get_buffer_memory_requirements)(device.handle, handle, &mut req);
         }
 
-        // Coherent host memory is preferred so no flush is needed. When the
-        // implementation offers none, the writes are flushed explicitly.
+        // Coherent host memory is preferred so no flush is needed. When the implementation offers none, the writes are flushed explicitly.
         let (wanted, fallback) = match location {
             Location::HostVisible => (
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -108,9 +104,7 @@ impl Buffer {
     }
 
     /// Copies into the mapped range.
-    ///
-    /// The caller guarantees the buffer is not in use by the device, normally by
-    /// waiting on the frame fence first.
+    /// The caller guarantees the buffer is not in use by the device, normally by waiting on the frame fence first.
     pub fn write(&self, offset: VkDeviceSize, data: &[u8]) {
         debug_assert!(!self.mapped.is_null(), "write on a device local buffer");
         debug_assert!(offset + data.len() as VkDeviceSize <= self.size);
@@ -124,12 +118,7 @@ impl Buffer {
     }
 
     /// Makes host writes visible to the device.
-    ///
-    /// The whole allocation is flushed from offset nought, which the
-    /// specification permits at any non coherent atom size, so the device limit
-    /// never has to be consulted. A partial range would have to be rounded to
-    /// that atom, and the saving would be nothing: these buffers are rewritten
-    /// in full every frame.
+    /// The whole allocation is flushed from offset nought, which the specification permits at any non coherent atom size, so the device limit never has to be consulted. A partial range would have to be rounded to that atom, and the saving would be nothing: these buffers are rewritten in full every frame.
     pub fn flush(&self, device: &Device) -> Result<()> {
         if self.coherent || self.mapped.is_null() {
             return Ok(());
@@ -164,7 +153,6 @@ impl Buffer {
 }
 
 /// Host visible buffer that grows when a frame needs more room.
-///
 /// Growth is geometric so a busy waterfall does not reallocate every frame.
 pub struct DynamicBuffer {
     pub buffer: Buffer,
@@ -182,9 +170,7 @@ impl DynamicBuffer {
     }
 
     /// Ensures capacity.
-    ///
-    /// Safe only when the previous contents are no longer referenced by the
-    /// device, because the old allocation is released immediately.
+    /// Safe only when the previous contents are no longer referenced by the device, because the old allocation is released immediately.
     pub fn reserve(&mut self, device: &Device, bytes: usize) -> Result<()> {
         if bytes as VkDeviceSize <= self.buffer.size {
             return Ok(());

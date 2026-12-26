@@ -1,24 +1,8 @@
 //! Localization catalogue.
-//!
-//! Interface strings are addressed by key rather than by their English text.
-//! The key is also what the widget system hashes to derive widget identity, so
-//! a change of language must not change it: were the displayed text used as the
-//! identifier, switching language would reset focus, group folding and scroll
-//! position across the whole panel.
-//!
-//! A key that has no entry resolves to itself. That single rule carries two
-//! useful consequences. A run time string, such as a device name or a numeric
-//! readout, can be passed through the same lookup without harm. And a key added
-//! to the interface before it is added to the table renders as the key, which is
-//! visible in testing rather than silently blank.
-//!
-//! One catalogue is installed globally at startup and cloned into each interface
-//! instance. The clone is a few hundred short strings, paid once.
-//!
-//! Every key appears exactly once. A duplicate is not an error the compiler can
-//! see: the later entry simply overwrites the earlier one in the map, so the
-//! wording that ships is whichever happens to be lower in the file, and the
-//! template carries the same key twice for the translator to reconcile.
+//! Interface strings are addressed by key rather than by their English text. The key is also what the widget system hashes to derive widget identity, so a change of language must not change it: were the displayed text used as the identifier, switching language would reset focus, group folding and scroll position across the whole panel.
+//! A key that has no entry resolves to itself. That single rule carries two useful consequences. A run time string, such as a device name or a numeric readout, can be passed through the same lookup without harm. And a key added to the interface before it is added to the table renders as the key, which is visible in testing rather than silently blank.
+//! One catalogue is installed globally at startup and cloned into each interface instance. The clone is a few hundred short strings, paid once.
+//! Every key appears exactly once. A duplicate is not an error the compiler can see: the later entry simply overwrites the earlier one in the map, so the wording that ships is whichever happens to be lower in the file, and the template carries the same key twice for the translator to reconcile.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -27,9 +11,7 @@ use std::sync::Mutex;
 /// Language code used when none is configured.
 pub const DEFAULT_LANGUAGE: &str = "en";
 
-/// Built in table. The right hand side is the reference wording; a translation
-/// file overrides individual entries and leaves the rest at these values.
-///
+/// Built in table. The right hand side is the reference wording; a translation file overrides individual entries and leaves the rest at these values.
 /// Naming follows the path of the string through the interface:
 ///   action.*    operator commands, normally on a button
 ///   group.*     collapsible section titles
@@ -55,11 +37,8 @@ const TABLE: &[(&str, &str)] = &[
     ("action.newest", "NEWEST"),
     ("action.panel", "PANEL"),
     ("action.rescan", "RESCAN"),
-    ("action.close", "X"),
     ("action.reset", "RESET"),
     ("action.apply", "APPLY"),
-    ("action.up", "^"),
-    ("action.down", "v"),
     ("action.add", "ADD"),
     ("action.preset", "PRESET"),
     ("action.reset_zoom", "FULL SPAN"),
@@ -213,6 +192,7 @@ const TABLE: &[(&str, &str)] = &[
     ("field.spectrum.blanked", "blanked"),
     ("field.spectrum.decimation", "reduce rate by"),
     ("field.spectrum.workers", "worker threads"),
+    ("field.spectrum.workers_active", "threads in use"),
     // Waterfall.
     ("field.waterfall.palette", "palette"),
     ("field.waterfall.style", "style"),
@@ -373,6 +353,7 @@ const TABLE: &[(&str, &str)] = &[
     ("field.monitor.buffer", "buffer"),
     // Appearance.
     ("field.look.custom_frame", "own window frame"),
+    ("field.look.accent", "accent"),
     ("field.look.caption_height", "caption height"),
     ("field.look.focus_ring", "focus outline"),
     ("field.look.accent_hover", "accent on hover"),
@@ -386,6 +367,7 @@ const TABLE: &[(&str, &str)] = &[
     ("field.look.animate", "animate"),
     ("field.look.anim_ms", "duration"),
     ("field.look.anim_curve", "curve"),
+    ("field.look.show_hints", "hints"),
     ("field.look.hint_scale", "hint size"),
     ("field.look.value_column", "align values"),
     ("field.look.splitter_grip", "splitter grip"),
@@ -448,7 +430,7 @@ const TABLE: &[(&str, &str)] = &[
     ("hint.audio_shared_rate", "shared mode hands back the mix format, so the device chooses the rate"),
     ("hint.dsp_rate", "a quadrature pair is two sided, so this is the whole width the display can show"),
     ("hint.audio_iq_mono", "the device delivers one channel, so the pair is two copies of it and the display stays one sided"),
-    ("hint.workers", "the path runs on one thread: every stage is orders below the frame budget, and a worker would add a queue for nothing"),
+    ("hint.workers", "nought picks from the processor, one keeps everything on the interface thread; the demodulators of a block are spread over the rest while the transform runs, and a small block stays on one thread because waking a worker would cost more than the work"),
     ("hint.meter_narrow", "the receiver filter in the receiver mode, the keying detector otherwise; the calibration stays valid either way"),
     ("hint.cw_tracking", "nought holds the speed where it is, one follows every element"),
     ("hint.cw_farnsworth", "characters at speed, gaps stretched; without this every letter becomes a word"),
@@ -467,7 +449,7 @@ const TABLE: &[(&str, &str)] = &[
     ("hint.callsign_history", "a first sighting is appended, a repetition is not"),
     ("hint.spots_empty", "nothing recognized yet"),
     ("hint.spots_click", "press a frequency to bring the receiver to it; a dim row rests on one sighting"),
-    ("hint.decode_scroll", "the wheel walks back, control multiplies the step, a click tunes to the line"),
+    ("hint.decode_scroll", "the wheel walks back, control multiplies the step, a click tunes to the line; page up and page down move ten lines"),
     ("hint.layout", "sections of the tab selected above, in the order they appear"),
     ("hint.layout_empty", "tab is empty, add a section below"),
     ("hint.restart", "takes effect on the next start"),
@@ -487,10 +469,10 @@ const TABLE: &[(&str, &str)] = &[
     ("hint.rig_unusable", "the description carries an error and cannot be used"),
     ("hint.rig_no_profiles", "no descriptions in the directory"),
     ("hint.rig_no_ports", "no serial ports present"),
-    ("hint.rig_readout", "the wheel steps the digit under the pointer, right click steps up, left click clears everything below it; the receiver moves when it can, and control asks for the dial instead"),
+    ("hint.rig_readout", "the wheel steps the digit under the pointer, right click steps up, left click clears everything below it; the receiver moves when it can, and control asks for the dial instead; the left and right arrows move by the tune step, by ten of them with shift"),
     ("hint.rig_click", "control inverts the gesture, so both targets stay reachable"),
     ("hint.rig_entry", "14025 or 14.025 or 14025000, or a band such as 40m; enter applies it"),
-    ("hint.rig_bands", "a band returns to where you last were on it, in the mode you were using"),
+    ("hint.rig_bands", "a band returns to where you last were on it, in the mode you were using; the band the dial is in is marked"),
     ("hint.rig_mark", "adds the current frequency to stations.ini, which is otherwise edited by hand"),
     ("hint.receiver_auto_notch", "moves the notch onto the strongest steady tone; a keyed carrier is left alone, but the two are only a few decibels apart"),
     ("hint.receiver_notch_two_sided", "the notch runs after the detector, so it removes a tone on each side of the tuning point"),
@@ -498,7 +480,7 @@ const TABLE: &[(&str, &str)] = &[
     ("hint.time_axis", "the age of the history, down the left edge"),
     ("hint.time_axis_needs_gutter", "needs the axis gutters, which is where the labels go"),
     ("hint.stored_view", "one bookmark beside the live view, which is already kept across a restart"),
-    ("hint.reference", "shift and left click on the display places the mark; the status line then states the difference"),
+    ("hint.reference", "shift and left click on the display places the mark; the status line then states the difference, and escape removes the mark"),
     ("hint.rig_offset", "the control detents at nought; shift and control together are the fine speed"),
     ("hint.rig_no_sideband", "a complex signal carries the sign, so there is no sideband to choose"),
     ("hint.receiver_mode", "skimmer leaves the signal alone, sdr filters and demodulates one"),
@@ -523,7 +505,7 @@ const TABLE: &[(&str, &str)] = &[
     ("hint.band_needs_rig", "a dial frequency is needed to place these"),
     ("hint.band_no_stations", "nothing listed inside the visible span"),
     ("hint.stations_click", "press a frequency to bring it to the receiver"),
-    ("hint.zoom", "wheel over the display magnifies about the pointer, middle drag pans"),
+    ("hint.zoom", "wheel over the display magnifies about the pointer, middle drag pans; the up and down arrows magnify as well and home shows the whole span"),
     ("hint.span_real", "audio from a transceiver fills the low end of the span only; magnify and the view centres on what is being received"),
     ("hint.anchor", "audio holds the receiver on screen, band holds the panorama and lets the receiver travel"),
     ("hint.columns", "nought takes the transform width, below which the history is coarser than the trace"),
@@ -605,8 +587,7 @@ const TABLE: &[(&str, &str)] = &[
     ("status.muted", "muted"),
     ("status.recording", "recording"),
     ("status.replaying", "replay"),
-    // Fixed choices. The suffix matches the text written to the config file, so
-    // a new variant needs one entry and nothing else.
+    // Fixed choices. The suffix matches the text written to the config file, so a new variant needs one entry and nothing else.
     ("enum.none", "none"),
     ("enum.auto", "auto"),
     ("enum.follow_device", "follow the device"),
@@ -709,15 +690,8 @@ impl Catalog {
     }
 
     /// Loads a translation on top of the reference catalogue.
-    ///
-    /// A missing file is not an error: the reference wording is complete on its
-    /// own, so a language that has not been translated yet degrades to English
-    /// rather than to blank labels.
-    ///
-    /// The file format is one key and value per line separated by an equals
-    /// sign, with semicolon and number sign starting a comment. Keys that the
-    /// build does not know are kept in the map and simply never looked up, which
-    /// makes a translation file forward compatible with an older build.
+    /// A missing file is not an error: the reference wording is complete on its own, so a language that has not been translated yet degrades to English rather than to blank labels.
+    /// The file format is one key and value per line separated by an equals sign, with semicolon and number sign starting a comment. Keys that the build does not know are kept in the map and simply never looked up, which makes a translation file forward compatible with an older build.
     pub fn load(directory: &Path, language: &str) -> Catalog {
         let mut catalog = Catalog::builtin();
         if language.is_empty() || language.eq_ignore_ascii_case(DEFAULT_LANGUAGE) {
@@ -773,9 +747,7 @@ impl Catalog {
     }
 
     /// Writes the reference wording as a translation template.
-    ///
-    /// Every key the build knows is listed with its English value, so a
-    /// translator starts from a complete file rather than from the source.
+    /// Every key the build knows is listed with its English value, so a translator starts from a complete file rather than from the source.
     pub fn write_template(directory: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(directory)?;
         let path = directory.join("template.lang");
@@ -818,8 +790,7 @@ pub fn install(catalog: Catalog) {
     *slot = Some(catalog);
 }
 
-/// Copy of the installed catalogue, or the reference one when none was
-/// installed. Called once per interface instance, not per frame.
+/// Copy of the installed catalogue, or the reference one when none was installed. Called once per interface instance, not per frame.
 pub fn current() -> Catalog {
     let slot = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     slot.clone().unwrap_or_else(Catalog::builtin)

@@ -3,9 +3,7 @@
 pub static UI_VERT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ui.vert.spv"));
 pub static UI_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ui.frag.spv"));
 
-/// Converts a byte blob into the word slice vkCreateShaderModule expects.
-/// The magic number tells the byte order; SPIR-V produced on the same host
-/// is always little endian, the swap path exists for completeness.
+/// Converts a byte blob into the word slice vkCreateShaderModule expects. The magic number tells the byte order; SPIR-V produced on the same host is always little endian, the swap path exists for completeness.
 pub fn words(bytes: &[u8]) -> Vec<u32> {
     const MAGIC: u32 = 0x0723_0203;
     assert!(bytes.len() % 4 == 0, "SPIR-V blob is not word aligned");

@@ -1,9 +1,5 @@
 //! waveIn API.
-//!
-//! Kept as a fallback for drivers whose WASAPI capture path misbehaves and for
-//! virtual cables that only expose the legacy interface. The API is older and
-//! coarser: the format is fixed integer PCM and the buffer granularity is
-//! whatever the driver decides, but it works everywhere.
+//! Kept as a fallback for drivers whose WASAPI capture path misbehaves and for virtual cables that only expose the legacy interface. The API is older and coarser: the format is fixed integer PCM and the buffer granularity is whatever the driver decides, but it works everywhere.
 
 #![allow(non_snake_case, non_camel_case_types, dead_code)]
 
@@ -17,8 +13,7 @@ pub type HWAVEIN = *mut c_void;
 
 pub const MMSYSERR_NOERROR: MMRESULT = 0;
 pub const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
-/// Signal an event object instead of invoking a callback. An event avoids the
-/// restrictions that apply inside a waveIn callback.
+/// Signal an event object instead of invoking a callback. An event avoids the restrictions that apply inside a waveIn callback.
 pub const CALLBACK_EVENT: u32 = 0x0005_0000;
 pub const WHDR_DONE: DWORD = 0x0000_0001;
 pub const WAVE_FORMAT_DIRECT: u32 = 0x0008;

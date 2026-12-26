@@ -1,13 +1,6 @@
 //! Frame timing: measured frame rate and an optional limiter.
-//!
-//! The rate is a plain count of frames completed inside a fixed interval, not
-//! a filtered value: a running average hides exactly the stalls that matter
-//! when the waterfall drops a line. The worst frame of the interval is reported
-//! beside it for the same reason.
-//!
-//! The limiter sleeps for the bulk of the remaining time and spins for the
-//! last fraction of a millisecond, because Sleep overshoots even with a 1 ms
-//! timer period and a late present shows up as visible waterfall jitter.
+//! Rate: a count of frames completed inside a fixed interval, unfiltered, with the longest frame of the interval reported beside it. A running average would hide a single stall.
+//! Limiter: sleeps while more than 1.5 ms remain and spins after that. Sleep overshoots even at a 1 ms timer period, and a late present shows as waterfall jitter.
 
 use crate::core::time::{ticks, ticks_per_second};
 use crate::platform;
@@ -41,8 +34,7 @@ impl FrameClock {
         }
     }
 
-    /// Advances the clock and returns the delta time in seconds. The value is
-    /// clamped so a debugger break does not produce an absurd step.
+    /// Advances the clock and returns the delta time in seconds, clamped to 0.25 so a debugger break does not produce one oversized step.
     pub fn tick(&mut self) -> f32 {
         let now = ticks();
         let freq = ticks_per_second();
@@ -76,7 +68,7 @@ impl FrameClock {
         self.worst_dt_last * 1000.0
     }
 
-    /// Blocks until the next frame slot for the requested rate.
+    /// Blocks until the next frame slot for the requested rate. Nought disables the limiter.
     pub fn limit(&mut self, target_fps: u32) {
         if target_fps == 0 {
             return;
@@ -85,7 +77,7 @@ impl FrameClock {
         let period = (freq / target_fps as f64) as i64;
         let now = ticks();
 
-        // Resync when the deadline is far behind, for example after a stall.
+        // Resync when the deadline is more than four periods behind, for example after a stall.
         if self.next_deadline < now - period * 4 {
             self.next_deadline = now;
         }

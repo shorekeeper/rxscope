@@ -1,24 +1,14 @@
 //! Application shell.
-//!
-//! Owns the window, the renderer, the font system, the widget system, the
-//! capture stream, the processing engine, the decoder bank and the transceiver
-//! link. What the operator sees is declared in the panel module; this one
-//! supplies it with state and applies what it asks for.
-//!
+//! Owns the window, the renderer, the font system, the widget system, the capture stream, the processing engine, the decoder bank and the transceiver link. What the operator sees is declared in the panel module; this one supplies it with state and applies what it asks for.
 //! Frame order is fixed and every step depends on the previous one:
 //!   1. drain the message queue and fold the events into the input snapshot;
 //!   2. advance the clock;
-//!   3. drain the capture queue into the processing engine and the decoders,
-//!      which queue the waterfall rows and the decoded text they produced;
-//!   4. probe the elements drawn in the top layer, so a press reaches them
-//!      before the tree that will be declared underneath;
+//!   3. drain the capture queue into the processing engine and the decoders, which queue the waterfall rows and the decoded text they produced;
+//!   4. probe the elements drawn in the top layer, so a press reaches them before the tree that will be declared underneath;
 //!   5. declare the interface, which solves the layout and records commands;
 //!   6. draw the widget tree, the reserved areas and the top layer;
 //!   7. apply the commands, queue pending glyph rows and submit.
-//!
-//! Steps three and seven both queue texture uploads; the renderer records them
-//! at the head of the frame command buffer, before the render pass, so the draw
-//! calls of the same frame already see the new data.
+//! Steps three and seven both queue texture uploads; the renderer records them at the head of the frame command buffer, before the render pass, so the draw calls of the same frame already see the new data.
 
 pub mod clock;
 pub mod panel;
@@ -32,6 +22,7 @@ use crate::audio::{AudioStatus, CaptureConfig, CaptureStream, DeviceInfo};
 use crate::callsign::Book;
 use crate::config::settings::{MeterScale, MeterSettings};
 use crate::config::Settings;
+use crate::core::pool::Pool;
 use crate::core::Result;
 use crate::decode::channels::ChannelInfo;
 use crate::decode::log::DecodeLog;
@@ -56,16 +47,13 @@ use panel::{
     TAG_WATERFALL, ZOOM_MAX,
 };
 
-/// Point size to pixels at the ninety six dpi baseline. The display factor is
-/// applied separately through the interface scale.
+/// Point size to pixels at the ninety six dpi baseline. The display factor is applied separately through the interface scale.
 const PT_TO_PX: f32 = 4.0 / 3.0;
 
 /// Samples read from the capture queue per iteration.
 const AUDIO_CHUNK: usize = 4096;
 
-/// Quantization of a width set by dragging. The detectors are rebuilt whenever
-/// the value changes, so a drag that reported every pixel would rebuild them a
-/// hundred times per second for no visible difference.
+/// Quantization of a width set by dragging. The detectors are rebuilt whenever the value changes, so a drag that reported every pixel would rebuild them a hundred times per second for no visible difference.
 const BANDWIDTH_STEP_HZ: f32 = 5.0;
 
 /// Quantization of a filter edge set by dragging, in hertz.
@@ -75,109 +63,63 @@ const FILTER_STEP_HZ: f32 = 10.0;
 const FILTER_MIN_WIDTH_HZ: f32 = 50.0;
 
 /// Magnification per wheel notch.
-///
-/// A fifth per notch: five turns double the magnification, which is fast enough
-/// to cross the useful range in a gesture and slow enough that one accidental
-/// notch does not lose the place.
+/// A fifth per notch: five turns double the magnification, which is fast enough to cross the useful range in a gesture and slow enough that one accidental notch does not lose the place.
 const ZOOM_PER_NOTCH: f32 = 1.2;
 
 /// Delay before the first attempt to bring a failed device back, in seconds.
 const RECOVER_FIRST_S: f32 = 1.0;
 
 /// Longest the delay grows to.
-///
-/// Bounded rather than unbounded, and never abandoned. A cable that was knocked
-/// out is plugged back in minutes later, and a receiver that had given up by then
-/// is a receiver the operator has to notice and restart. Half a minute is short
-/// enough that the return is not waited for and long enough that a device which
-/// is genuinely gone costs nothing to keep asking about.
+/// Bounded rather than unbounded, and never abandoned. A cable that was knocked out is plugged back in minutes later, and a receiver that had given up by then is a receiver the operator has to notice and restart. Half a minute is short enough that the return is not waited for and long enough that a device which is genuinely gone costs nothing to keep asking about.
 const RECOVER_MAX_S: f32 = 30.0;
 
 /// Pause before a held readout digit begins to repeat, in seconds.
-///
-/// Long enough that a single step is a single step, short enough that an operator
-/// who meant to travel does not wait for it.
+/// Long enough that a single step is a single step, short enough that an operator who meant to travel does not wait for it.
 const READOUT_DELAY_S: f32 = 0.35;
 
 /// Interval between two repeats.
-///
-/// About sixteen a second, which is what a front panel encoder produces under a
-/// deliberate turn and is fast enough to cross a band without being a blur.
+/// About sixteen a second, which is what a front panel encoder produces under a deliberate turn and is fast enough to cross a band without being a blur.
 const READOUT_PERIOD_S: f32 = 0.06;
 
 /// Repeats one frame may deliver at once.
-///
-/// A stall must not produce a burst: an operator who lost a frame did not ask for
-/// twenty steps.
+/// A stall must not produce a burst: an operator who lost a frame did not ask for twenty steps.
 const READOUT_MAX_BURST: i64 = 4;
 
 /// Interval between two automatic notch searches, in seconds.
-///
-/// A heterodyne appears when somebody switches a transmitter on and stays for as
-/// long as they leave it on, so nothing here happens on the scale of a frame. A
-/// quarter of a second is fast enough that the operator does not wait for it.
+/// A heterodyne appears when somebody switches a transmitter on and stays for as long as they leave it on, so nothing here happens on the scale of a frame. A quarter of a second is fast enough that the operator does not wait for it.
 const NOTCH_POLL_S: f32 = 0.25;
 
 /// Height above the noise a tone needs before the notch will consider it.
 const NOTCH_MARGIN_DB: f32 = 12.0;
 
 /// How far the long average may sit below the peak hold and still be steady.
-///
-/// The one discrimination that matters, and it is only a few decibels wide. A
-/// carrier that is always there is interference; one that is keyed is somebody
-/// working, and removing that is the single thing the operator did not ask for.
-/// For a steady tone the average and the peak agree; for keying at the ordinary
-/// four tenths duty the average sits about four decibels below.
-///
-/// So a weak steady carrier and a strong intermittent one can be confused. That
-/// is why the search only ever moves a notch the operator already switched on.
+/// The one discrimination that matters, and it is only a few decibels wide. A carrier that is always there is interference; one that is keyed is somebody working, and removing that is the single thing the operator did not ask for. For a steady tone the average and the peak agree; for keying at the ordinary four tenths duty the average sits about four decibels below.
+/// So a weak steady carrier and a strong intermittent one can be confused. That is why the search only ever moves a notch the operator already switched on.
 const NOTCH_STEADY_DB: f32 = 3.0;
 
 /// Passes a candidate has to win before the notch moves to it.
-///
-/// The notch is a hole in what is being listened to, and one that hunts between
-/// two tones removes both of them and neither properly.
+/// The notch is a hole in what is being listened to, and one that hunts between two tones removes both of them and neither properly.
 const NOTCH_HITS: u32 = 3;
 
 /// Interval between two scans for call signs, in seconds.
-///
-/// A station sends its call over about a second at any usable speed, so a scan
-/// several times per second sees every one of them and a scan per frame would
-/// see each of them a hundred times. The retirement timer runs on the same pass,
-/// which needs nothing faster than this.
+/// A station sends its call over about a second at any usable speed, so a scan several times per second sees every one of them and a scan per frame would see each of them a hundred times. The retirement timer runs on the same pass, which needs nothing faster than this.
 const CALLSIGN_POLL_S: f32 = 0.25;
 
 /// Frequency within which a decoded line belongs to a channel, in hertz.
-///
-/// A line records the frequency of the detector that produced it, and the
-/// channel list records the same figure, so the match is exact until the
-/// tracking loop moves one of them. Half a detector width covers that.
+/// A line records the frequency of the detector that produced it, and the channel list records the same figure, so the match is exact until the tracking loop moves one of them. Half a detector width covers that.
 const CHANNEL_MATCH_HZ: f32 = 120.0;
 
 /// Interval between two configuration comparisons, in seconds.
-///
-/// Two documents are written per refresh, which is a few hundred short strings:
-/// negligible twice a second and not negligible per frame. Fast enough that the
-/// list follows a control being moved.
+/// Two documents are written per refresh, which is a few hundred short strings: negligible twice a second and not negligible per frame. Fast enough that the list follows a control being moved.
 const DEVIATION_POLL_S: f32 = 0.5;
 
 /// Lines the report shows before it states a remainder.
 const MAX_DEVIATIONS: usize = 30;
 
 /// Keys the application writes without being asked.
-///
-/// A difference in one of these says nothing about a decision. The geometry of
-/// the window, the part of the span in view, the device that happens to be
-/// selected and the composition of the panel are all written by the application
-/// itself, and every one of them differs from the shipped value on any real
-/// installation; left in, they would bury the three lines that matter.
-///
-/// The keying tone and the teleprinter mark are deliberately absent even though a
-/// click on the display moves both. A tracking switch turned off by a stray click
-/// is exactly the fault this report exists to surface.
-///
-/// A key added later and not listed here appears in the report. That is the safe
-/// failure: one line of noise rather than a setting nobody can find.
+/// A difference in one of these says nothing about a decision. The geometry of the window, the part of the span in view, the device that happens to be selected and the composition of the panel are all written by the application itself, and every one of them differs from the shipped value on any real installation; left in, they would bury the three lines that matter.
+/// The keying tone and the teleprinter mark are deliberately absent even though a click on the display moves both. A tracking switch turned off by a stray click is exactly the fault this report exists to surface.
+/// A key added later and not listed here appears in the report. That is the safe failure: one line of noise rather than a setting nobody can find.
 const SESSION_KEYS: &[(&str, &str)] = &[
     ("ui", "window_x"),
     ("ui", "window_y"),
@@ -208,17 +150,11 @@ const SESSION_KEYS: &[(&str, &str)] = &[
 ];
 
 /// Interval between two checks for segments the recorder appended.
-///
-/// A rebuild reads the whole directory, so it is paid on a timer rather than
-/// per frame. Two seconds is far below the shortest segment worth recording and
-/// far above the cost of a directory listing.
+/// A rebuild reads the whole directory, so it is paid on a timer rather than per frame. Two seconds is far below the shortest segment worth recording and far above the cost of a directory listing.
 const TIMELINE_POLL_S: f32 = 2.0;
 
 /// What a receiver filter drag grabbed.
-///
-/// Decided at the press and held for the whole gesture. A band that narrows
-/// under the pointer would otherwise change which edge is nearest, and the drag
-/// would jump from one to the other halfway through.
+/// Decided at the press and held for the whole gesture. A band that narrows under the pointer would otherwise change which edge is nearest, and the drag would jump from one to the other halfway through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FilterGrab {
     None,
@@ -229,11 +165,7 @@ enum FilterGrab {
 }
 
 /// Text the operator is typing.
-///
-/// Session state and deliberately not configuration. A half typed frequency
-/// restored on the next start would sit in the field looking like a pending
-/// action, and the operator would either apply it by accident or spend a moment
-/// working out where it came from.
+/// Session state and deliberately not configuration. A half typed frequency restored on the next start would sit in the field looking like a pending action, and the operator would either apply it by accident or spend a moment working out where it came from.
 #[derive(Debug, Clone, Default)]
 pub struct Entry {
     /// Frequency being typed.
@@ -243,11 +175,7 @@ pub struct Entry {
 }
 
 /// Position and filter of the decoded text panel.
-///
-/// Session state rather than configuration. A filter carried across a restart
-/// would hide traffic from an operator who has forgotten they set it, and the
-/// symptom of that is a decoder that appears to have stopped working, which is
-/// the most expensive kind of false report to chase.
+/// Session state rather than configuration. A filter carried across a restart would hide traffic from an operator who has forgotten they set it, and the symptom of that is a decoder that appears to have stopped working, which is the most expensive kind of false report to chase.
 #[derive(Debug, Clone, Default)]
 pub struct DecodeView {
     /// Lines held back from the newest, counted in admitted lines.
@@ -257,12 +185,7 @@ pub struct DecodeView {
 }
 
 /// Where one decoded line was drawn, and what frequency it came from.
-///
-/// Recorded while drawing rather than recomputed on a click. The layout depends
-/// on the filter, on the scroll position and on how many lines are still being
-/// assembled; a second implementation of that arithmetic is a second thing that
-/// can disagree with the first, and the operator sees the disagreement as a
-/// click landing on the wrong station.
+/// Recorded while drawing rather than recomputed on a click. The layout depends on the filter, on the scroll position and on how many lines are still being assembled; a second implementation of that arithmetic is a second thing that can disagree with the first, and the operator sees the disagreement as a click landing on the wrong station.
 #[derive(Debug, Clone, Copy)]
 struct DecodeHit {
     top: f32,
@@ -271,14 +194,10 @@ struct DecodeHit {
 }
 
 /// Colours and switches the data area drawing reads.
-///
-/// Assembled once per frame from the theme and the appearance section. The
-/// alternative is fifteen arguments on every helper, and a helper that takes
-/// fifteen arguments is one nobody checks the order of.
+/// Assembled once per frame from the theme and the appearance section. The alternative is fifteen arguments on every helper, and a helper that takes fifteen arguments is one nobody checks the order of.
 struct DataLook {
     scale: f32,
-    /// Size of an axis label. Smaller than the interface font: an axis is read
-    /// by position and the number only confirms it.
+    /// Size of an axis label. Smaller than the interface font: an axis is read by position and the number only confirms it.
     label_px: f32,
     accent: Color,
     text: Color,
@@ -294,24 +213,16 @@ struct DataLook {
     shade: Color,
     shade_edge: Color,
     /// Colour a recognized call sign is drawn in.
-    ///
-    /// Deliberately not the accent. The accent already marks the trace, the
-    /// tuning point and the focused channel, and a fourth meaning would leave it
-    /// meaning nothing in particular.
+    /// Deliberately not the accent. The accent already marks the trace, the tuning point and the focused channel, and a fourth meaning would leave it meaning nothing in particular.
     call: Color,
     call_highlight: bool,
     /// Colour the notch is drawn in.
-    ///
-    /// Its own, because it is the one mark that states what does not survive.
-    /// The passband and the monitor band are both statements about what does,
-    /// and sharing a colour with either would make the three tell one story.
+    /// Its own, because it is the one mark that states what does not survive. The passband and the monitor band are both statements about what does, and sharing a colour with either would make the three tell one story.
     notch: Color,
     /// Colour of the measurement reference.
-    ///
     /// Neutral rather than accented. It is a ruler, and a ruler is not coloured.
     reference: Color,
-    /// Shortest token the extractor accepts, so the drawing and the spot list
-    /// agree about what a call is.
+    /// Shortest token the extractor accepts, so the drawing and the spot list agree about what a call is.
     call_min: usize,
     edge_grab: f32,
     /// Every n-th grid line is drawn at full strength and carries the label.
@@ -349,13 +260,17 @@ pub struct App {
     dsp: DspEngine,
     decode: DecoderBank,
     rig: RigLink,
+    /// Worker threads the demodulators of one block are spread over.
+    pool: Pool,
+    /// Value of the thread setting the pool was built for.
+    /// The setting rather than the count that resulted, so a pool that came up short of a thread is not rebuilt on every frame.
+    pool_setting: u32,
     draw_list: DrawList,
     clock: FrameClock,
     events: Vec<Event>,
     gpu_name: String,
     font_name: String,
-    /// Channel view refreshed once per frame, so neither the interface nor the
-    /// drawing pass has to allocate for it.
+    /// Channel view refreshed once per frame, so neither the interface nor the drawing pass has to allocate for it.
     channel_view: Vec<ChannelInfo>,
     /// Translation files found at startup, plus the built in wording.
     languages: Vec<String>,
@@ -374,35 +289,25 @@ pub struct App {
     shift_bins: f32,
     monitor_status: crate::audio::MonitorStatus,
     monitor_devices: Vec<DeviceInfo>,
-    /// Band the monitor is passing, refreshed once per frame so the panel and
-    /// the display state the same thing.
+    /// Band the monitor is passing, refreshed once per frame so the panel and the display state the same thing.
     listen_band: Option<(f32, f32)>,
 
     audio: Option<CaptureStream>,
     audio_status: AudioStatus,
     /// True while the capture is meant to be running.
-    ///
-    /// The one thing that separates a device that failed from one the operator
-    /// stopped, and it cannot be read off the stream: a reopen that failed leaves
-    /// no stream at all, which looks exactly like having been stopped by hand.
+    /// The one thing that separates a device that failed from one the operator stopped, and it cannot be read off the stream: a reopen that failed leaves no stream at all, which looks exactly like having been stopped by hand.
     audio_wanted: bool,
     audio_retry: f32,
     audio_backoff: f32,
     audio_recoveries: u32,
     /// True while the transceiver link is meant to be up.
-    ///
-    /// Distinct from the enabling setting, which says the feature is available
-    /// rather than that the link should be open: the panel offers a start and a
-    /// stop beside that switch, and pressing stop must not be undone.
+    /// Distinct from the enabling setting, which says the feature is available rather than that the link should be open: the panel offers a start and a stop beside that switch, and pressing stop must not be undone.
     rig_wanted: bool,
     rig_retry: f32,
     rig_backoff: f32,
     rig_recoveries: u32,
     /// Frames read from the capture queue, both channels.
-    ///
-    /// Handed to the decoders as a pair rather than reduced. A reduction is real
-    /// and folds a two sided spectrum about nought, so a station below the dial
-    /// would be superimposed on one above it.
+    /// Handed to the decoders as a pair rather than reduced. A reduction is real and folds a two sided spectrum about nought, so a station below the dial would be superimposed on one above it.
     audio_buf: Vec<[f32; 2]>,
     devices: Vec<DeviceInfo>,
 
@@ -420,34 +325,25 @@ pub struct App {
     /// Advance of one monospaced character in that readout.
     readout_char_w: f32,
     /// Digit the repeat is running on, and how long it has been held.
-    ///
-    /// The index is part of the state because moving to another digit restarts
-    /// the pause: a pointer that slid across the readout while held has asked for
-    /// a different decade, not for the previous one to keep going.
+    /// The index is part of the state because moving to another digit restarts the pause: a pointer that slid across the readout while held has asked for a different decade, not for the previous one to keep going.
     readout_index: usize,
     readout_hold: f32,
     readout_next: f32,
     /// Step of the previous frame, so the repeat has a clock.
-    ///
-    /// Recorded rather than threaded through the declaration, because the readout
-    /// is probed from inside the frame build and the step is measured outside it.
+    /// Recorded rather than threaded through the declaration, because the readout is probed from inside the frame build and the step is measured outside it.
     frame_dt: f32,
 
     /// What the current receiver filter drag grabbed.
     filter_grab: FilterGrab,
     /// Pointer frequency at the press, for a whole band move.
     filter_anchor_hz: f32,
-    /// Edges at the press, so a band pushed against a limit recovers its
-    /// position when the pointer comes back rather than staying squashed.
+    /// Edges at the press, so a band pushed against a limit recovers its position when the pointer comes back rather than staying squashed.
     filter_base: (f32, f32),
 
     /// Frequency latched under the pointer when a panorama drag began.
     pan_anchor_hz: f32,
     /// Channel a keying gesture grabbed, held for the rest of the drag.
-    ///
-    /// Decided at the press. A gesture that recomputed its target per frame
-    /// would hand the drag to whichever marker the pointer happened to cross,
-    /// which turns a move into a series of jumps between channels.
+    /// Decided at the press. A gesture that recomputed its target per frame would hand the drag to whichever marker the pointer happened to cross, which turns a move into a series of jumps between channels.
     channel_drag: Option<u32>,
 
     /// Known frequencies, read once at startup.
@@ -477,10 +373,7 @@ pub struct App {
     /// Bands the plan lists, read once because the plan does not change.
     band_list: Vec<crate::stations::Band>,
     /// Band the dial was in, and the last frequency inside it.
-    ///
-    /// Both are needed and the second is why: the stack has to record where the
-    /// operator settled on the band they are leaving, and by the time the change
-    /// is noticed the dial already names the new one.
+    /// Both are needed and the second is why: the stack has to record where the operator settled on the band they are leaving, and by the time the change is noticed the dial already names the new one.
     last_band: Option<&'static str>,
     last_band_hz: Option<i64>,
     /// Point a measurement is taken from, in audio.
@@ -499,10 +392,7 @@ pub struct App {
     decode_hits: Vec<DecodeHit>,
 
     /// Pointer position over the display, as a fraction of the data area.
-    ///
-    /// Held for one frame because two consumers need it and they run at
-    /// different points: the status line is formatted during the declaration
-    /// and the crosshair is drawn after it.
+    /// Held for one frame because two consumers need it and they run at different points: the status line is formatted during the declaration and the crosshair is drawn after it.
     cursor_fraction: Option<f32>,
     /// Cyclic recorder, absent while nothing is recording.
     recorder: Option<Recorder>,
@@ -510,17 +400,12 @@ pub struct App {
     /// State of the reception, published to the recorder once per frame.
     record_meta: Arc<SharedMeta>,
     /// Replay, absent while the display is fed from the air.
-    ///
-    /// Its presence is what switches the source. An enumeration would state the
-    /// same thing and would have exactly two variants forever, because a display
-    /// is fed either by a device or by a file and there is no third case.
+    /// Its presence is what switches the source. An enumeration would state the same thing and would have exactly two variants forever, because a display is fed either by a device or by a file and there is no third case.
     replay: Option<ReplayStream>,
     replay_status: Option<ReplayStatus>,
-    /// Generation the chain was last reset for. A seek raises it, and audio from
-    /// before and after one is not continuous.
+    /// Generation the chain was last reset for. A seek raises it, and audio from before and after one is not continuous.
     replay_generation: u32,
-    /// Copy of the timeline, refreshed on the poll interval so the scrub bar is
-    /// drawn without taking the lock the replay thread holds per block.
+    /// Copy of the timeline, refreshed on the poll interval so the scrub bar is drawn without taking the lock the replay thread holds per block.
     replay_timeline: Timeline,
     /// Seconds until the next check for appended segments.
     timeline_poll: f32,
@@ -534,9 +419,7 @@ pub struct App {
     ui_scale: f32,
     accent: Color,
     /// Settings that differ from the values the build ships with.
-    ///
-    /// Formatted here rather than in the panel, because the comparison reads two
-    /// whole documents and the panel is declared every frame.
+    /// Formatted here rather than in the panel, because the comparison reads two whole documents and the panel is declared every frame.
     deviations: Vec<String>,
     deviation_poll: f32,
     /// Active tab, and the two selections the layout editor keeps.
@@ -566,8 +449,7 @@ impl App {
         };
         let window = Window::new(&cfg)?;
 
-        // A one millisecond timer period keeps the frame limiter and the audio
-        // period honest; the default granularity is around fifteen.
+        // A one millisecond timer period keeps the frame limiter and the audio period honest; the default granularity is around fifteen.
         let high_res_timer = platform::win32::begin_high_resolution_timing();
         if !high_res_timer {
             crate::log_warn!("app", "timeBeginPeriod failed, frame pacing will be coarse");
@@ -601,12 +483,16 @@ impl App {
             settings.complex_signal(),
         );
         let rig = RigLink::new(&settings.rig);
+        let pool_setting = settings.dsp.worker_threads;
+        let pool = Pool::new(settings.dsp.resolved_worker_threads() as usize);
 
         let gpu_name = renderer.device_name().to_string();
         let accent = Color::hex(settings.ui.accent_rgb);
         let mut theme = Theme::dark(accent);
         theme.apply(accent, &settings.appearance);
-        let gui = Ui::new(theme);
+        let mut gui = Ui::new(theme);
+        // Cut, copy and paste of the editable lines go through the window.
+        gui.attach_clipboard(window.clipboard());
 
         let language_dir = settings.language_dir();
         let languages = scan_languages(&language_dir);
@@ -621,19 +507,12 @@ impl App {
             gpu_name
         );
 
-        // Read before the settings move into the structure. A struct literal
-        // evaluates its fields in the order written and the settings field is
-        // first, so anything below it would be reading a moved value.
+        // Read before the settings move into the structure. A struct literal evaluates its fields in the order written and the settings field is first, so anything below it would be reading a moved value.
         let monitor_receiver = SharedReceiver::new(&settings.receiver, settings.sdr_mode());
         let last_detector = settings.receiver.detector;
-        // Cloned rather than borrowed across the literal below. A struct literal
-        // evaluates its fields in the order written and the settings field is
-        // first, so a borrow taken here would be a borrow of a moved value by
-        // the time the book is constructed.
+        // Cloned rather than borrowed across the literal below. A struct literal evaluates its fields in the order written and the settings field is first, so a borrow taken here would be a borrow of a moved value by the time the book is constructed.
         let settings_for_book = settings.clone();
-        // Beside the configuration rather than inside it. The configuration is
-        // rewritten on every exit, and a list an operator maintains by hand must
-        // not be reformatted underneath them.
+        // Beside the configuration rather than inside it. The configuration is rewritten on every exit, and a list an operator maintains by hand must not be reformatted underneath them.
         let stations = crate::stations::Catalog::load(
             &Settings::default_path().with_file_name("stations.ini"),
         );
@@ -647,6 +526,8 @@ impl App {
             dsp,
             decode,
             rig,
+            pool,
+            pool_setting,
             draw_list: DrawList::new(),
             clock: FrameClock::new(),
             events: Vec::with_capacity(128),
@@ -746,8 +627,7 @@ impl App {
         app.rescan_devices();
         app.rescan_monitor_devices();
         app.refresh_rig_lists();
-        // The receiver is expected to be live on start; a failure only lands in
-        // the status line so the interface stays usable.
+        // The receiver is expected to be live on start; a failure only lands in the status line so the interface stays usable.
         app.start_audio();
         if app.settings.rig.enabled {
             app.rig_wanted = true;
@@ -776,23 +656,16 @@ impl App {
         }
     }
 
-    /// True when the selected endpoint is a render device read through the
-    /// loopback path. The identifier carries the direction as a prefix, so this
-    /// needs no call into the device layer.
+    /// True when the selected endpoint is a render device read through the loopback path. The identifier carries the direction as a prefix, so this needs no call into the device layer.
     fn selected_is_loopback(&self) -> bool {
         self.settings.audio.device_id.starts_with("out:")
     }
 
     fn stop_audio(&mut self) {
-        // Recorded before anything is torn down, and set again by the start that
-        // follows an internal stop. A caller that meant to restart states so
-        // afterwards; a caller that meant to stop does not.
+        // Recorded before anything is torn down, and set again by the start that follows an internal stop. A caller that meant to restart states so afterwards; a caller that meant to stop does not.
         self.audio_wanted = false;
 
-        // The recorder is stopped first and on purpose. It holds a tap of the
-        // stream, and a recorder left running against a stream that has gone
-        // would spin on an empty queue and close its segment only on the next
-        // stop request.
+        // The recorder is stopped first and on purpose. It holds a tap of the stream, and a recorder left running against a stream that has gone would spin on an empty queue and close its segment only on the next stop request.
         self.stop_recording();
         self.stop_monitor();
 
@@ -848,11 +721,7 @@ impl App {
     }
 
     /// True when playing the monitor would feed the output back into the input.
-    ///
-    /// The loopback path records what the system plays, so a monitor playing to
-    /// the same endpoint closes a loop with gain in it. The result is not merely
-    /// unpleasant: the gain control raises it until it saturates, and the
-    /// decoders see a carrier that is not on the air.
+    /// The loopback path records what the system plays, so a monitor playing to the same endpoint closes a loop with gain in it. The result is not merely unpleasant: the gain control raises it until it saturates, and the decoders see a carrier that is not on the air.
     fn monitor_feedback(&self) -> bool {
         let capture = match self.settings.audio.device_id.strip_prefix("out:") {
             Some(raw) => raw,
@@ -927,11 +796,7 @@ impl App {
     }
 
     /// Starts the recorder on the tap of the running capture stream.
-    ///
-    /// The geometry is derived from the stream rather than from the settings
-    /// alone: the rate is whatever the chain settled on, and the channel count
-    /// follows the quadrature setting, because a real input duplicates its one
-    /// channel and storing the copy would double the file for nothing.
+    /// The geometry is derived from the stream rather than from the settings alone: the rate is whatever the chain settled on, and the channel count follows the quadrature setting, because a real input duplicates its one channel and storing the copy would double the file for nothing.
     fn start_recording(&mut self) {
         self.stop_recording();
         if !self.settings.record.enabled {
@@ -946,9 +811,7 @@ impl App {
             }
         };
 
-        // The live answer rather than the source one: the tap is fed by the
-        // capture thread, so a recording opened for playback says nothing about
-        // what is being written now.
+        // The live answer rather than the source one: the tap is fed by the capture thread, so a recording opened for playback says nothing about what is being written now.
         let complex = self.live_complex();
         let cfg = RecorderConfig::from_settings(
             &self.settings.record,
@@ -974,9 +837,7 @@ impl App {
     }
 
     /// Publishes what the recorder writes into every block marker.
-    ///
-    /// Called once per frame. The values move at the rate an operator turns a
-    /// dial, so a marker per block is already finer than the thing it describes.
+    /// Called once per frame. The values move at the rate an operator turns a dial, so a marker per block is already finer than the thing it describes.
     fn sync_record_meta(&mut self) {
         let complex = self.live_complex();
         let mapping = self.rig.mapping(&self.settings.rig, complex);
@@ -997,10 +858,7 @@ impl App {
     }
 
     /// Rereads the segment directory.
-    ///
-    /// An unreadable file is listed rather than skipped: an operator whose
-    /// recording will not open is told which one is at fault instead of finding
-    /// it missing.
+    /// An unreadable file is listed rather than skipped: an operator whose recording will not open is told which one is at fault instead of finding it missing.
     fn rescan_segments(&mut self) {
         let directory = crate::record::resolve(&self.settings.record.path);
         let found = crate::record::scan(&directory);
@@ -1054,10 +912,7 @@ impl App {
     }
 
     /// Opens the whole directory as one recording.
-    ///
-    /// The directory rather than a file, because the timeline spans the segments
-    /// and a seek across a boundary is what makes a cyclic recording browsable
-    /// at all. A single segment is the same thing with one entry.
+    /// The directory rather than a file, because the timeline spans the segments and a seek across a boundary is what makes a cyclic recording browsable at all. A single segment is the same thing with one entry.
     fn open_replay(&mut self) {
         self.close_replay();
 
@@ -1072,16 +927,10 @@ impl App {
         let copy = timeline.clone();
         match ReplayStream::open(timeline) {
             Ok(stream) => {
-                // The monitor is stopped rather than switched over. Its tap is
-                // fed by the capture thread, so with a replay open it would play
-                // live audio beside a display showing something else, which is
-                // worse than silence.
+                // The monitor is stopped rather than switched over. Its tap is fed by the capture thread, so with a replay open it would play live audio beside a display showing something else, which is worse than silence.
                 self.stop_monitor();
 
-                // The chain is rebuilt for the recording, which may have been
-                // made at another rate or through another input. The arrangement
-                // comes from the recording rather than from the settings: a
-                // segment holds whichever it was made with.
+                // The chain is rebuilt for the recording, which may have been made at another rate or through another input. The arrangement comes from the recording rather than from the settings: a segment holds whichever it was made with.
                 let complex = copy.complex;
                 self.dsp.sync(&self.settings, rate);
                 self.dsp.spectrum.set_complex(complex);
@@ -1111,8 +960,7 @@ impl App {
         self.replay_status = None;
         self.replay_timeline = Timeline::default();
 
-        // The chain holds replayed audio, and the rate may differ from the one
-        // the device delivers.
+        // The chain holds replayed audio, and the rate may differ from the one the device delivers.
         let rate = self
             .audio
             .as_ref()
@@ -1145,28 +993,14 @@ impl App {
     }
 
     /// True when the live capture is a quadrature pair.
-    ///
-    /// Two facts folded together, and the second one is the device. A mono
-    /// endpoint duplicates its single channel into both slots of a frame, and a
-    /// pair of identical channels read as a quadrature one produces a spectrum
-    /// exactly symmetric about nought: every station drawn twice, once on each
-    /// side. That is the one failure a two sided display must not have, because
-    /// it looks like a band rather than like a fault.
-    ///
-    /// Held apart from the source predicate below, which answers for whatever is
-    /// feeding the display and during replay describes the recording. The
-    /// recorder taps the capture rather than the replay, so it needs the live
-    /// answer even while a recording is open.
+    /// Two facts folded together, and the second one is the device. A mono endpoint duplicates its single channel into both slots of a frame, and a pair of identical channels read as a quadrature one produces a spectrum exactly symmetric about nought: every station drawn twice, once on each side. That is the one failure a two sided display must not have, because it looks like a band rather than like a fault.
+    /// Held apart from the source predicate below, which answers for whatever is feeding the display and during replay describes the recording. The recorder taps the capture rather than the replay, so it needs the live answer even while a recording is open.
     fn live_complex(&self) -> bool {
         self.settings.complex_signal() && self.audio_status.channels >= 2
     }
 
     /// True when the signal is complex from the source to the display.
-    ///
-    /// During replay the answer is a property of the recording rather than of
-    /// the settings: a segment recorded from a quadrature input stays two sided
-    /// however the receiver is configured now, and one recorded from a real
-    /// input cannot be made two sided by a switch.
+    /// During replay the answer is a property of the recording rather than of the settings: a segment recorded from a quadrature input stays two sided however the receiver is configured now, and one recorded from a real input cannot be made two sided by a switch.
     fn signal_is_complex(&self) -> bool {
         if self.replaying() {
             return self.replay_timeline.complex;
@@ -1174,13 +1008,8 @@ impl App {
         self.live_complex()
     }
 
-    /// Correspondence between the spectrum and the band, from whichever source
-    /// is feeding the display.
-    ///
-    /// During replay it comes from the block marker. Reading the transceiver
-    /// instead would label a recording made an hour ago with the frequency the
-    /// dial happens to sit on now, which is the one labelling that is certainly
-    /// wrong.
+    /// Correspondence between the spectrum and the band, from whichever source is feeding the display.
+    /// During replay it comes from the block marker. Reading the transceiver instead would label a recording made an hour ago with the frequency the dial happens to sit on now, which is the one labelling that is certainly wrong.
     fn current_mapping(&self) -> Option<Mapping> {
         if !self.settings.rig.rf_axis {
             return None;
@@ -1193,19 +1022,14 @@ impl App {
                 let marker = stream.marker();
                 let dial = marker.dial()?;
 
-                // A complex recording carries the sign of the offset in its
-                // samples, so there is no sideband to apply. A real one needs
-                // the one that was in force when it was made.
+                // A complex recording carries the sign of the offset in its samples, so there is no sideband to apply. A real one needs the one that was in force when it was made.
                 let sideband = if complex {
                     crate::rig::Sideband::Upper
                 } else {
                     match marker.sideband {
                         2 => crate::rig::Sideband::Lower,
                         1 => crate::rig::Sideband::Upper,
-                        // The recording states none, most often because the
-                        // description could not read the mode. The current
-                        // setting stands in, which is the only value available
-                        // and is right whenever the receiver has not changed.
+                        // The recording states none, most often because the description could not read the mode. The current setting stands in, which is the only value available and is right whenever the receiver has not changed.
                         _ => match self.settings.rig.sideband {
                             crate::config::settings::SidebandMode::Lower => {
                                 crate::rig::Sideband::Lower
@@ -1215,10 +1039,7 @@ impl App {
                     }
                 };
 
-                // The sidetone pitch is a property of the transceiver rather
-                // than of the moment, so it is taken from the settings. Storing
-                // it per block would record the same number several thousand
-                // times.
+                // The sidetone pitch is a property of the transceiver rather than of the moment, so it is taken from the settings. Storing it per block would record the same number several thousand times.
                 let keyed = !complex && matches!(marker.mode, 1 | 2);
                 let zero_hz = if keyed { self.settings.rig.cw_pitch_hz } else { 0.0 };
 
@@ -1233,16 +1054,9 @@ impl App {
     }
 
     /// Reacts to a seek and refreshes the timeline.
-    ///
-    /// Two jobs on two clocks. A seek has to be noticed on the frame it
-    /// happened, because the chain then holds audio from either side of a
-    /// discontinuity; a new segment only has to be noticed within a couple of
-    /// seconds, and finding one costs a directory read.
+    /// Two jobs on two clocks. A seek has to be noticed on the frame it happened, because the chain then holds audio from either side of a discontinuity; a new segment only has to be noticed within a couple of seconds, and finding one costs a directory read.
     fn sync_replay(&mut self, dt: f32) {
-        // The status is read and the borrow released before anything acts on
-        // it. Holding a reference to the stream across the work below would
-        // hold a borrow of the whole structure, and two of the steps write to
-        // it: the chain reset and the directory rescan.
+        // The status is read and the borrow released before anything acts on it. Holding a reference to the stream across the work below would hold a borrow of the whole structure, and two of the steps write to it: the chain reset and the directory rescan.
         let status = match self.replay.as_ref() {
             Some(s) => s.status(),
             None => return,
@@ -1250,14 +1064,8 @@ impl App {
 
         if status.generation != self.replay_generation {
             self.replay_generation = status.generation;
-            // Everything downstream measures against a continuous stream: the
-            // keying detectors hold a threshold and an element clock, the
-            // spectrum holds an average, and both would carry the moment before
-            // the jump into the moment after it.
-            //
-            // The waterfall is left alone. A hard seam between two times is
-            // honest and readable, and clearing it would cost a full texture
-            // upload for a picture the operator can already interpret.
+            // Everything downstream measures against a continuous stream: the keying detectors hold a threshold and an element clock, the spectrum holds an average, and both would carry the moment before the jump into the moment after it.
+            // The waterfall is left alone. A hard seam between two times is honest and readable, and clearing it would cost a full texture upload for a picture the operator can already interpret.
             self.dsp.reset();
             self.decode.reset();
         }
@@ -1271,18 +1079,14 @@ impl App {
 
         let directory = crate::record::resolve(&self.settings.record.path);
 
-        // The tail is cheap and the rebuild is not, so the cheap one runs first
-        // and the expensive one only when a segment actually appeared. Both
-        // answers are taken in one short borrow.
+        // The tail is cheap and the rebuild is not, so the cheap one runs first and the expensive one only when a segment actually appeared. Both answers are taken in one short borrow.
         let (grew, stale) = match self.replay.as_ref() {
             Some(s) => (s.refresh_tail(), self.replay_timeline.is_stale(&directory)),
             None => return,
         };
 
         if stale {
-            // Built outside the lock the replay thread takes per block, and
-            // swapped in afterwards, so a rebuild of a long recording does not
-            // stall playback.
+            // Built outside the lock the replay thread takes per block, and swapped in afterwards, so a rebuild of a long recording does not stall playback.
             let next = Timeline::build(&directory);
             if !next.is_empty() {
                 if let Some(s) = self.replay.as_ref() {
@@ -1300,8 +1104,7 @@ impl App {
         }
     }
 
-    /// Pushes the settings the monitor reads live and records the band it is
-    /// passing.
+    /// Pushes the settings the monitor reads live and records the band it is passing.
     fn sync_monitor(&mut self) {
         use crate::config::settings::MonitorWidth;
 
@@ -1309,15 +1112,11 @@ impl App {
         self.monitor_receiver.publish(&self.settings.receiver, sdr);
 
         if sdr {
-            // The band shown is the filter placed around the tuning point, taken
-            // from the same numbers the chain was planned from, so the display
-            // and the ear agree about where it sits as well as how wide it is.
+            // The band shown is the filter placed around the tuning point, taken from the same numbers the chain was planned from, so the display and the ear agree about where it sits as well as how wide it is.
             self.listen_band = Some(self.settings.receiver.absolute_band());
         } else {
             let centre = if self.settings.audio.monitor_follow {
-                // Existence rather than magnitude: a channel below the tuning
-                // point has a negative centre, and a test against twenty hertz
-                // sent the monitor back to the stated frequency instead.
+                // Existence rather than magnitude: a channel below the tuning point has a negative centre, and a test against twenty hertz sent the monitor back to the stated frequency instead.
                 if self.decode.status().cw_channels > 0 {
                     self.decode.status().cw_tone_hz
                 } else {
@@ -1327,10 +1126,7 @@ impl App {
                 self.settings.audio.monitor_centre_hz
             };
 
-            // Following the detector reads the effective width rather than the
-            // requested one. The two differ whenever the working speed forced a
-            // shorter analysis window, and the effective figure is the one the
-            // decoder is actually hearing through.
+            // Following the detector reads the effective width rather than the requested one. The two differ whenever the working speed forced a shorter analysis window, and the effective figure is the one the decoder is actually hearing through.
             let width = match self.settings.audio.monitor_width_mode {
                 MonitorWidth::Detector => self.decode.status().cw_bandwidth_hz.max(50.0),
                 MonitorWidth::Independent => self.settings.audio.monitor_bandwidth_hz,
@@ -1347,9 +1143,7 @@ impl App {
                 monitor.set_agc(self.settings.dsp.agc_enabled);
                 monitor.set_passband(centre, width);
                 monitor.set_pitch(self.settings.audio.monitor_pitch_hz);
-                // Without this the listening path forms its own analytic signal
-                // from a reduction that has already folded, so a channel below
-                // the tuning point is heard as its mirror above it.
+                // Without this the listening path forms its own analytic signal from a reduction that has already folded, so a channel below the tuning point is heard as its mirror above it.
                 monitor.set_complex(self.signal_is_complex());
             }
         }
@@ -1393,9 +1187,7 @@ impl App {
             }
         }
 
-        // A mode chosen locally sets the filter whatever the coupling says,
-        // including none at all: choosing a mode has to do something visible,
-        // and the passband is what it does.
+        // A mode chosen locally sets the filter whatever the coupling says, including none at all: choosing a mode has to do something visible, and the passband is what it does.
         if local_moved {
             self.apply_filter_preset();
         }
@@ -1405,13 +1197,7 @@ impl App {
     }
 
     /// Keeps the record and the view aligned as the dial moves.
-    ///
-    /// The record is shifted so a station keeps its place on the band, which is
-    /// what makes one transmission read as one vertical stripe across a retune.
-    /// Whether the view shifts with it is the operator decision: holding the view
-    /// keeps the receiver at the same place on screen and lets the panorama
-    /// travel, moving it holds the panorama and lets the receiver travel across
-    /// it.
+    /// The record is shifted so a station keeps its place on the band, which is what makes one transmission read as one vertical stripe across a retune. Whether the view shifts with it is the operator decision: holding the view keeps the receiver at the same place on screen and lets the panorama travel, moving it holds the panorama and lets the receiver travel across it.
     fn sync_display_anchor(&mut self) {
         let mode = self.settings.waterfall.anchor;
         let anchored = mode != crate::config::settings::AnchorMode::Off;
@@ -1421,9 +1207,7 @@ impl App {
         self.last_dial = mapping.map(|m| m.dial_hz);
 
         if mapping.is_none() {
-            // Nothing to be aligned to, so a remainder carried from an earlier
-            // session of anchoring describes a correspondence that no longer
-            // exists.
+            // Nothing to be aligned to, so a remainder carried from an earlier session of anchoring describes a correspondence that no longer exists.
             self.shift_columns = 0.0;
             self.shift_bins = 0.0;
             return;
@@ -1438,19 +1222,14 @@ impl App {
             }
         }
 
-        // Only the arrangement that holds the view has to be pulled back to what
-        // is being received. The other one moves the view deliberately, and a
-        // pull would undo exactly that.
+        // Only the arrangement that holds the view has to be pulled back to what is being received. The other one moves the view deliberately, and a pull would undo exactly that.
         if mode == crate::config::settings::AnchorMode::Audio {
             self.follow_reference();
         }
     }
 
     /// Moves the view by the same amount the record moved.
-    ///
-    /// The view is stored as a fraction of the whole span, so the shift is the
-    /// moved frequency over that span. Clamped at the edges, past which the
-    /// panorama travels again because there is nothing further to show.
+    /// The view is stored as a fraction of the whole span, so the shift is the moved frequency over that span. Clamped at the edges, past which the panorama travels again because there is nothing further to show.
     fn shift_view(&mut self, moved_hz: f32) {
         let full_span = self.dsp.spectrum.high_hz() - self.dsp.spectrum.low_hz();
         if full_span <= 0.0 {
@@ -1470,14 +1249,19 @@ impl App {
         self.settings.receiver.filter_high_hz = high;
     }
 
+    /// Rebuilds the worker pool when the thread setting moved.
+    /// The replaced pool joins its threads as it is dropped. They are idle between two blocks, so the join returns at once.
+    fn sync_pool(&mut self) {
+        if self.settings.dsp.worker_threads == self.pool_setting {
+            return;
+        }
+        self.pool_setting = self.settings.dsp.worker_threads;
+        self.pool = Pool::new(self.settings.dsp.resolved_worker_threads() as usize);
+        crate::log_info!("app", "processing on {} threads", self.pool.threads());
+    }
+
     /// Moves whatever the source produced into the engine and the decoders.
-    ///
-    /// The capture queue is drained whether or not it feeds the display. With a
-    /// replay open nobody consumes it, and a queue that fills makes the capture
-    /// thread count overruns on a stream that is working perfectly; discarding
-    /// is what says the samples were not wanted rather than lost. The recorder
-    /// has a tap of its own and is unaffected, which is the point: an operator
-    /// scrubbing back through the last minute is still recording the present.
+    /// The capture queue is drained whether or not it feeds the display. With a replay open nobody consumes it, and a queue that fills makes the capture thread count overruns on a stream that is working perfectly; discarding is what says the samples were not wanted rather than lost. The recorder has a tap of its own and is unaffected, which is the point: an operator scrubbing back through the last minute is still recording the present.
     fn pump_audio(&mut self) -> Result<()> {
         if self.replaying() {
             if let Some(s) = self.audio.as_ref() {
@@ -1488,9 +1272,7 @@ impl App {
             }
         }
 
-        // Fields are destructured so the engine, the decoders and the renderer
-        // can be held mutably at the same time; they are disjoint members, which
-        // a chain of method calls on self would not prove.
+        // Fields are destructured so the engine, the decoders and the renderer can be held mutably at the same time; they are disjoint members, which a chain of method calls on self would not prove.
         let App {
             audio,
             replay,
@@ -1499,6 +1281,7 @@ impl App {
             renderer,
             audio_buf,
             settings,
+            pool,
             ..
         } = self;
 
@@ -1506,26 +1289,17 @@ impl App {
         let rate;
         let mut consumed = 0usize;
 
-        // The reading differs and everything after it does not, so the two are
-        // separated by a closure over the destination rather than by two copies
-        // of the chain.
+        // The reading differs and everything after it does not, so the two are separated by a closure over the destination rather than by two copies of the chain.
         let mut feed = |frames: &mut [[f32; 2]], dsp: &mut DspEngine, decode: &mut DecoderBank|
          -> Result<()> {
-            // Before the transform, because afterwards an impulse is a line
-            // across every bin and nothing can tell it from a hundred stations
-            // arriving at once. Once, because the same blanked samples go to the
-            // display and to the decoders.
+            // Before the transform, because afterwards an impulse is a line across every bin and nothing can tell it from a hundred stations arriving at once. Once, because the same blanked samples go to the display and to the decoders.
             dsp.blank(frames);
-            dsp.feed(frames, renderer)?;
             if skimmer {
-                // The pair, not its reduction. The reduction is real and a real
-                // spectrum is symmetric about nought, so a station below the
-                // tuning point would arrive folded onto whatever is above it:
-                // one detector would hear two stations and the marker would be
-                // drawn on the wrong side of the dial.
-                decode.feed(frames, settings);
+                // The pair, not its reduction. The reduction is real and a real spectrum is symmetric about nought, so a station below the tuning point would arrive folded onto whatever is above it: one detector would hear two stations and the marker would be drawn on the wrong side of the dial.
+                // The transform and the waterfall line run on this thread, which owns the renderer, while the pool carries the demodulators. Both read the same blanked block and are joined before the call returns.
+                return decode.feed(frames, settings, pool, || dsp.feed(frames, renderer));
             }
-            Ok(())
+            dsp.feed(frames, renderer)
         };
 
         match replay.as_ref() {
@@ -1547,10 +1321,7 @@ impl App {
                 };
                 rate = capture.rate().max(1);
 
-                // A backlog means the interface stalled. Trimming keeps the
-                // waterfall in real time instead of replaying old audio, which
-                // would also corrupt every timing estimate in the decoders,
-                // hence the reset.
+                // A backlog means the interface stalled. Trimming keeps the waterfall in real time instead of replaying old audio, which would also corrupt every timing estimate in the decoders, hence the reset.
                 let capacity = capture.capacity();
                 let pending = capture.available();
                 if pending > capacity * 3 / 4 {
@@ -1572,9 +1343,7 @@ impl App {
             }
         }
 
-        // The classifier and the channel allocator run once per drained block
-        // rather than per spectrum frame: their own interval timer is far longer
-        // than a frame anyway.
+        // The classifier and the channel allocator run once per drained block rather than per spectrum frame: their own interval timer is far longer than a frame anyway.
         if skimmer && consumed > 0 {
             let dt = consumed as f32 / rate as f32;
             let bin_hz = dsp.spectrum.bin_hz();
@@ -1585,16 +1354,9 @@ impl App {
     }
 
     /// Scans the decoded text for call signs and ages the list.
-    ///
-    /// Two granularities and both are needed. A line still being assembled is
-    /// rescanned every pass, because a station sends its call and then pauses for
-    /// several seconds and waiting for the line to finish would report it after
-    /// the operator had already missed the transmission. A finished line is
-    /// scanned once, because its final token was held back while it was
-    /// incomplete and would otherwise never be examined.
+    /// Two granularities and both are needed. A line still being assembled is rescanned every pass, because a station sends its call and then pauses for several seconds and waiting for the line to finish would report it after the operator had already missed the transmission. A finished line is scanned once, because its final token was held back while it was incomplete and would otherwise never be examined.
     fn sync_callsigns(&mut self, dt: f32) {
-        // The book is rebuilt when a path or the source moves, which is an
-        // operator action rather than a per frame condition.
+        // The book is rebuilt when a path or the source moves, which is an operator action rather than a per frame condition.
         let wanted = callsign_signature(&self.settings.callsign);
         if wanted != self.callsign_signature {
             self.callsign_signature = wanted;
@@ -1610,8 +1372,7 @@ impl App {
         if !self.settings.callsign.lookup_enabled {
             return;
         }
-        // The receiver mode does not feed the decoders, so there is no text and
-        // the list would age out for no reason the operator could act on.
+        // The receiver mode does not feed the decoders, so there is no text and the list would age out for no reason the operator could act on.
         if self.settings.sdr_mode() {
             return;
         }
@@ -1619,9 +1380,7 @@ impl App {
         let mapping = self.current_mapping();
         let channels = std::mem::take(&mut self.channel_view);
 
-        // The signal figures come from whichever channel sits nearest the
-        // frequency of the line. A line carries no strength of its own, and the
-        // strength is what an operator sorts a spot list by.
+        // The signal figures come from whichever channel sits nearest the frequency of the line. A line carries no strength of its own, and the strength is what an operator sorts a spot list by.
         let figures = |hz: f32| -> (f32, f32) {
             let mut best: Option<&ChannelInfo> = None;
             for channel in &channels {
@@ -1635,8 +1394,7 @@ impl App {
             best.map(|c| (c.snr_db, c.wpm)).unwrap_or((0.0, 0.0))
         };
 
-        // The pending text is copied out because the scan takes the book
-        // mutably and the log lives beside it.
+        // The pending text is copied out because the scan takes the book mutably and the log lives beside it.
         let mut pending: Vec<(String, f32)> = Vec::new();
         for line in self.decode.log.pending() {
             if !line.text.is_empty() {
@@ -1673,10 +1431,7 @@ impl App {
     }
 
     /// Formats the spot list for the panel.
-    ///
-    /// Rebuilt once per frame rather than kept in step incrementally, because a
-    /// spot changes on almost every sighting and the list holds a few hundred
-    /// rows at most.
+    /// Rebuilt once per frame rather than kept in step incrementally, because a spot changes on almost every sighting and the list holds a few hundred rows at most.
     fn refresh_spot_rows(&mut self) {
         self.spot_rows.clear();
         self.spot_targets.clear();
@@ -1688,9 +1443,7 @@ impl App {
                 format!("{:.0} Hz", spot.hz)
             };
 
-            // The zone is stated beside the country because a contest exchange
-            // asks for it and the operator would otherwise look it up
-            // separately.
+            // The zone is stated beside the country because a contest exchange asks for it and the operator would otherwise look it up separately.
             let mut where_from = spot.country.clone();
             if spot.cq_zone > 0 {
                 where_from.push_str(&format!(" z{}", spot.cq_zone));
@@ -1718,9 +1471,7 @@ impl App {
             self.spot_rows.push(panel::SpotRow {
                 frequency,
                 detail,
-                // Confidence decides the colour rather than being printed. The
-                // operator wants to know which rows to trust, and a second
-                // number in a row of numbers is one more thing to read.
+                // Confidence decides the colour rather than being printed. The operator wants to know which rows to trust, and a second number in a row of numbers is one more thing to read.
                 confident: spot.confidence() >= 0.6,
                 tunable: spot.rf_hz != 0,
             });
@@ -1729,26 +1480,11 @@ impl App {
     }
 
     /// Brings a failed device or link back on its own.
-    ///
-    /// The failure this exists for is a cable: a USB interface that is knocked,
-    /// a converter that is unplugged, a port that a sleeping machine took away.
-    /// The stream ends, the reason reaches the status line, and nothing else
-    /// happens, so the operator has to notice a display that stopped scrolling
-    /// and press start. A receiver that comes back on its own is one nobody has
-    /// to watch.
-    ///
-    /// The delay grows and is never abandoned, see the note on the bound. It is
-    /// reset on success rather than decayed, because the next fault is a new
-    /// fault and inheriting the delay of the previous one would make a second
-    /// knock take half a minute to recover from.
-    ///
-    /// A recovery that happened is counted and reported. A receiver that quietly
-    /// restarts itself twenty times an hour is a cable that wants replacing, and
-    /// silently papering over it would hide exactly that.
+    /// The failure this exists for is a cable: a USB interface that is knocked, a converter that is unplugged, a port that a sleeping machine took away. The stream ends, the reason reaches the status line, and nothing else happens, so the operator has to notice a display that stopped scrolling and press start. A receiver that comes back on its own is one nobody has to watch.
+    /// The delay grows and is never abandoned, see the note on the bound. It is reset on success rather than decayed, because the next fault is a new fault and inheriting the delay of the previous one would make a second knock take half a minute to recover from.
+    /// A recovery that happened is counted and reported. A receiver that quietly restarts itself twenty times an hour is a cable that wants replacing, and silently papering over it would hide exactly that.
     fn sync_recovery(&mut self, dt: f32) {
-        // The intention is what separates a fault from a stop. A reopen that
-        // failed leaves no stream, which is indistinguishable from having been
-        // stopped by hand unless the intention is recorded separately.
+        // The intention is what separates a fault from a stop. A reopen that failed leaves no stream, which is indistinguishable from having been stopped by hand unless the intention is recorded separately.
         let capture_down =
             self.audio_wanted && (self.audio.is_none() || !self.audio_status.running);
         if capture_down {
@@ -1766,9 +1502,7 @@ impl App {
                     self.audio_recoveries,
                     self.audio_backoff
                 );
-                // The delay for the next attempt, not this one. Doubling before
-                // the attempt is what makes the first retry prompt and the
-                // twentieth patient.
+                // The delay for the next attempt, not this one. Doubling before the attempt is what makes the first retry prompt and the twentieth patient.
                 self.audio_backoff = (self.audio_backoff * 2.0).min(RECOVER_MAX_S);
                 self.audio_retry = self.audio_backoff;
                 self.start_audio();
@@ -1778,9 +1512,7 @@ impl App {
             self.audio_retry = 0.0;
         }
 
-        // The link reports its own reason, which is set by a failed open and by
-        // the worker ending. Neither is a transient exchange fault: those are
-        // logged and counted and never reach here.
+        // The link reports its own reason, which is set by a failed open and by the worker ending. Neither is a transient exchange fault: those are logged and counted and never reach here.
         let rig_down = self.rig_wanted
             && self.settings.rig.enabled
             && !self.rig.status().error.is_empty();
@@ -1806,16 +1538,8 @@ impl App {
     }
 
     /// Level the meter is fed.
-    ///
-    /// The whole passband or the band being worked, which is the receiver filter
-    /// in the receiver mode and the keying detector otherwise.
-    ///
-    /// The narrow figure is built as a ratio rather than measured absolutely. The
-    /// transform normalization and the front end root mean square are two
-    /// different scales, and a reading derived from the first would need its own
-    /// calibration; the ratio between two bands of the same transform is exact
-    /// whatever that scale is, so applying it to the wide reading leaves the
-    /// calibration the operator set against a signal generator valid.
+    /// The whole passband or the band being worked, which is the receiver filter in the receiver mode and the keying detector otherwise.
+    /// The narrow figure is built as a ratio rather than measured absolutely. The transform normalization and the front end root mean square are two different scales, and a reading derived from the first would need its own calibration; the ratio between two bands of the same transform is exact whatever that scale is, so applying it to the wide reading leaves the calibration the operator set against a signal generator valid.
     fn meter_level_db(&self) -> f32 {
         let wide = self.audio_status.rms_db;
         if !self.settings.meter.narrow_band_measure {
@@ -1826,10 +1550,7 @@ impl App {
             self.settings.receiver.absolute_band()
         } else {
             if self.decode.status().cw_channels == 0 {
-                // No channel, so there is no band to narrow to and the wide
-                // reading is the honest one rather than a reading of an arbitrary
-                // slice. Asked of the channel count rather than of the frequency:
-                // a channel below the tuning point has a negative centre.
+                // No channel, so there is no band to narrow to and the wide reading is the honest one rather than a reading of an arbitrary slice. Asked of the channel count rather than of the frequency: a channel below the tuning point has a negative centre.
                 return wide;
             }
             let centre = self.decode.status().cw_tone_hz;
@@ -1841,17 +1562,13 @@ impl App {
         if total <= 1e-20 || band <= 1e-20 {
             return wide;
         }
-        // Bounded above at nought: narrowing can only remove power, and a
-        // positive correction would mean the band held more than the whole.
+        // Bounded above at nought: narrowing can only remove power, and a positive correction would mean the band held more than the whole.
         let correction = (10.0 * (band / total).log10()).min(0.0);
         wide + correction
     }
 
     /// Records where the operator was on the band they are leaving.
-    ///
-    /// Written on the change rather than continuously, so the entry names where
-    /// the operator settled rather than wherever the dial happened to be passing
-    /// through on the way out.
+    /// Written on the change rather than continuously, so the entry names where the operator settled rather than wherever the dial happened to be passing through on the way out.
     fn sync_band_stack(&mut self) {
         let dial = self.rig.display_hz();
         let band = dial
@@ -1866,19 +1583,14 @@ impl App {
             }
             self.last_band = band;
         }
-        // Updated after the comparison, so the value read above is the one from
-        // the band being left rather than the one that caused the change.
+        // Updated after the comparison, so the value read above is the one from the band being left rather than the one that caused the change.
         if let Some(hz) = dial {
             self.last_band_hz = Some(hz);
         }
     }
 
     /// Brings the transceiver to a band.
-    ///
-    /// The stored place if there is one, and a tenth of the way in otherwise.
-    /// The mode goes through the same field a menu would set, so the coupling to
-    /// the transceiver and the filter preset both happen exactly as they do for
-    /// any other change of mode.
+    /// The stored place if there is one, and a tenth of the way in otherwise. The mode goes through the same field a menu would set, so the coupling to the transceiver and the filter preset both happen exactly as they do for any other change of mode.
     fn go_to_band(&mut self, index: usize) {
         let band = match self.band_list.get(index) {
             Some(b) => *b,
@@ -1890,9 +1602,7 @@ impl App {
             .as_ref()
             .map(|entry| entry.hz)
             .unwrap_or_else(|| band.default_hz());
-        // Clamped into the band, because a stored entry may predate a change to
-        // the plan and because an operator editing the file by hand can put it
-        // anywhere.
+        // Clamped into the band, because a stored entry may predate a change to the plan and because an operator editing the file by hand can put it anywhere.
         let hz = wanted.clamp(band.low_hz, (band.high_hz - 1).max(band.low_hz));
 
         if !self.rig.set_frequency(hz) {
@@ -1906,10 +1616,7 @@ impl App {
     }
 
     /// Acts on a frequency the operator typed.
-    ///
-    /// A band name is tried first. It cannot be a frequency, and the stack is
-    /// the more useful reading: somebody typing forty metres wants to be back
-    /// where they were, not at forty megahertz.
+    /// A band name is tried first. It cannot be a frequency, and the stack is the more useful reading: somebody typing forty metres wants to be back where they were, not at forty megahertz.
     fn apply_typed_frequency(&mut self, text: &str) {
         let wanted = text.trim().to_string();
         self.entry.frequency.clear();
@@ -1934,16 +1641,13 @@ impl App {
                     crate::log_warn!("app", "the description defines no way to set the frequency");
                 }
             }
-            // Reported rather than ignored. A field that clears itself and does
-            // nothing is a field the operator assumes is broken.
+            // Reported rather than ignored. A field that clears itself and does nothing is a field the operator assumes is broken.
             None => crate::log_warn!("app", "'{}' is not a frequency", wanted),
         }
     }
 
     /// Records the current frequency in the station list.
-    ///
-    /// The list is otherwise edited by hand, which means an operator who finds
-    /// something worth returning to either interrupts the session or loses it.
+    /// The list is otherwise edited by hand, which means an operator who finds something worth returning to either interrupts the session or loses it.
     fn mark_station(&mut self) {
         let hz = match self.rig.display_hz() {
             Some(v) => v,
@@ -1951,8 +1655,7 @@ impl App {
         };
         let label = std::mem::take(&mut self.entry.label);
         let (y, mo, d, h, mi, _) = crate::platform::utc_time_full();
-        // Coordinated, because the note is read beside a log and a local stamp
-        // would force whoever reads it to know which offset applied that day.
+        // Coordinated, because the note is read beside a log and a local stamp would force whoever reads it to know which offset applied that day.
         let note = format!("marked {:04}-{:02}-{:02} {:02}{:02}Z", y, mo, d, h, mi);
 
         if let Err(e) = self.stations.append(hz, &label, self.rig_mode, &note) {
@@ -1961,14 +1664,8 @@ impl App {
     }
 
     /// Compares the configuration against the one the build would write.
-    ///
-    /// Two hundred settings and one of them wrong is a receiver behaving strangely
-    /// for a reason nothing states. The comparison turns that into a glance: what
-    /// the list holds is everything an operator has touched.
-    ///
-    /// Both documents come from the same code, so the two hold the same keys and a
-    /// difference is a difference in a value. Session state is excluded, see the
-    /// note beside the list of keys.
+    /// Two hundred settings and one of them wrong is a receiver behaving strangely for a reason nothing states. The comparison turns that into a glance: what the list holds is everything an operator has touched.
+    /// Both documents come from the same code, so the two hold the same keys and a difference is a difference in a value. Session state is excluded, see the note beside the list of keys.
     fn sync_deviations(&mut self, dt: f32) {
         // Only while the tab that shows it is open, so no other tab pays for it.
         if self.tab != panel::TAB_SETTINGS || !self.settings.ui.show_settings_panel {
@@ -1990,8 +1687,7 @@ impl App {
             }
             let stated = match stock.raw(section, key) {
                 Some(v) => v,
-                // Impossible, because the same code wrote both documents. Skipped
-                // rather than reported as a difference against nothing.
+                // Impossible, because the same code wrote both documents. Skipped rather than reported as a difference against nothing.
                 None => continue,
             };
             if value != stated {
@@ -2000,8 +1696,7 @@ impl App {
             }
         }
 
-        // Bounded, because a heavily adjusted installation would otherwise fill
-        // the panel with a list nobody reads to the end.
+        // Bounded, because a heavily adjusted installation would otherwise fill the panel with a list nobody reads to the end.
         let total = self.deviations.len();
         if total > MAX_DEVIATIONS {
             self.deviations.truncate(MAX_DEVIATIONS);
@@ -2023,10 +1718,7 @@ impl App {
     }
 
     /// Sets the view from the stored one.
-    ///
-    /// Converted through the current full span rather than applied directly, so
-    /// a view stored at one sample rate still lands on the same frequencies at
-    /// another.
+    /// Converted through the current full span rather than applied directly, so a view stored at one sample rate still lands on the same frequencies at another.
     fn recall_view(&mut self) {
         let full_low = self.dsp.spectrum.low_hz();
         let full_span = self.dsp.spectrum.high_hz() - full_low;
@@ -2048,11 +1740,7 @@ impl App {
     }
 
     /// Points the notch at the strongest steady tone in the passband.
-    ///
-    /// Steadiness is the whole of it, see the note on the threshold. The search
-    /// only moves a notch the operator already switched on, because the
-    /// discrimination is a few decibels wide and switching one on by mistake
-    /// removes a station.
+    /// Steadiness is the whole of it, see the note on the threshold. The search only moves a notch the operator already switched on, because the discrimination is a few decibels wide and switching one on by mistake removes a station.
     fn sync_auto_notch(&mut self, dt: f32) {
         self.notch_poll -= dt;
         if self.notch_poll > 0.0 {
@@ -2079,8 +1767,7 @@ impl App {
             return;
         }
 
-        // Only inside what the receiver passes. A tone outside it has already
-        // been removed and notching it would remove nothing.
+        // Only inside what the receiver passes. A tone outside it has already been removed and notching it would remove nothing.
         let (band_lo, band_hi) = self.settings.receiver.absolute_band();
         let to_index = |hz: f32| ((hz - low_hz) / bin_hz).round();
         let lo = (to_index(band_lo.min(band_hi)).max(1.0)) as usize;
@@ -2089,8 +1776,7 @@ impl App {
             return;
         }
 
-        // Median as the reference, for the reason the classifier uses one: a
-        // mean is lifted by the very carrier being searched for.
+        // Median as the reference, for the reason the classifier uses one: a mean is lifted by the very carrier being searched for.
         let mut sorted: Vec<f32> = average[lo..=hi].to_vec();
         sorted.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let floor = sorted[sorted.len() / 2];
@@ -2101,8 +1787,7 @@ impl App {
             if level < floor + NOTCH_MARGIN_DB {
                 continue;
             }
-            // A local maximum, so the skirt of one carrier is not taken for a
-            // second one beside it.
+            // A local maximum, so the skirt of one carrier is not taken for a second one beside it.
             if level < average[k - 1] || level < average[k + 1] {
                 continue;
             }
@@ -2127,10 +1812,7 @@ impl App {
         let complex = self.settings.complex_signal();
         let bfo = self.settings.receiver.detector_offset_hz(complex);
         let relative = wanted - self.settings.receiver.tune_hz + bfo;
-        // The detector output is real, so a component below the reference and
-        // one above it are the same samples by then and the magnitude is the
-        // whole of the setting. That is also what lets the notch reach a lower
-        // sideband passband, every frequency of which is negative here.
+        // The detector output is real, so a component below the reference and one above it are the same samples by then and the magnitude is the whole of the setting. That is also what lets the notch reach a lower sideband passband, every frequency of which is negative here.
         let relative = relative.abs();
 
         let width = self.settings.receiver.notch_width_hz.max(10.0);
@@ -2169,10 +1851,7 @@ impl App {
             self.settings.waterfall.view_centre,
             self.current_mapping(),
         );
-        // The receiver oscillator applies to live audio alone. A recording was
-        // made through whatever oscillator was in force then, and the marker
-        // already carries where the dial was; adding the present offset would
-        // move the whole picture by a number that has nothing to do with it.
+        // The receiver oscillator applies to live audio alone. A recording was made through whatever oscillator was in force then, and the marker already carries where the dial was; adding the present offset would move the whole picture by a number that has nothing to do with it.
         if self.settings.sdr_mode() && !self.replaying() {
             axis.with_tuning(self.settings.receiver.tune_hz)
         } else {
@@ -2181,9 +1860,7 @@ impl App {
     }
 
     /// Width of the left axis gutter, in pixels.
-    ///
-    /// Nought when the gutters are off, which is what makes the whole feature a
-    /// single test rather than a branch at every call site.
+    /// Nought when the gutters are off, which is what makes the whole feature a single test rather than a branch at every call site.
     fn gutter_left(&self) -> f32 {
         if self.settings.appearance.axis_gutters {
             (self.settings.appearance.axis_gutter_left * self.ui_scale).round()
@@ -2201,12 +1878,7 @@ impl App {
     }
 
     /// Converts a position over a reserved area into a position on the axis.
-    ///
-    /// The widget system reports a fraction of the whole reserved rectangle,
-    /// and the axis occupies only the part of it left over by the gutters. A
-    /// caller that skipped this would place a click a gutter width to the left
-    /// of where it was aimed, which at a hundredth of a span is worse than the
-    /// pointer resolution the gesture was designed around.
+    /// The widget system reports a fraction of the whole reserved rectangle, and the axis occupies only the part of it left over by the gutters. A caller that skipped this would place a click a gutter width to the left of where it was aimed, which at a hundredth of a span is worse than the pointer resolution the gesture was designed around.
     fn axis_fraction(&self, t: f32) -> f32 {
         let gutter = self.gutter_left();
         if gutter <= 0.0 {
@@ -2233,8 +1905,7 @@ impl App {
         if self.decode.status().cw_channels > 0 {
             return self.decode.status().cw_tone_hz;
         }
-        // Nothing tracked yet, so the middle of the band a channel may be
-        // opened in: that is where a signal will be found if there is one.
+        // Nothing tracked yet, so the middle of the band a channel may be opened in: that is where a signal will be found if there is one.
         let lo = self.settings.dsp.passband_low_hz;
         let hi = self
             .settings
@@ -2245,12 +1916,9 @@ impl App {
     }
 
     /// Moves the stored picture to match a retune.
-    ///
-    /// Returns the audio frequency the picture moved by, so a caller that also
-    /// moves the view applies the same amount rather than deriving it again.
+    /// Returns the audio frequency the picture moved by, so a caller that also moves the view applies the same amount rather than deriving it again.
     fn shift_record(&mut self, m: Mapping, previous_dial: i64) -> f32 {
-        // A station keeps its frequency on the air, so its audio position moves
-        // against the dial. Everything below follows the station.
+        // A station keeps its frequency on the air, so its audio position moves against the dial. Everything below follows the station.
         let moved_hz = -(m.sideband.sign() as f32) * (m.dial_hz - previous_dial) as f32;
         let full_low = self.dsp.spectrum.low_hz();
         let full_span = self.dsp.spectrum.high_hz() - full_low;
@@ -2261,8 +1929,7 @@ impl App {
         let per_column = full_span / self.dsp.waterfall.width().max(1) as f32;
         self.shift_columns += moved_hz / per_column;
         let columns = self.shift_columns.round();
-        // The remainder is kept. A hundred steps of a kilohertz would otherwise
-        // walk the record a quarter of a column off the band.
+        // The remainder is kept. A hundred steps of a kilohertz would otherwise walk the record a quarter of a column off the band.
         self.shift_columns -= columns;
         if columns != 0.0 {
             if let Err(e) = self.dsp.waterfall.shift(columns as i32, &mut self.renderer) {
@@ -2297,10 +1964,7 @@ impl App {
 
         let at = ((self.working_reference_hz() - full_low) / full_span).clamp(0.0, 1.0);
         let half = 0.5 / zoom;
-        // Four fifths of the view. A pan inside it is left alone; a pan that
-        // pushes the reference out of it is pulled back, because a magnified
-        // view that no longer shows what is being received has stopped being a
-        // receiver display.
+        // Four fifths of the view. A pan inside it is left alone; a pan that pushes the reference out of it is pulled back, because a magnified view that no longer shows what is being received has stopped being a receiver display.
         let margin = 0.4 / zoom;
         let lo = (at - margin).max(half);
         let hi = (at + margin).min(1.0 - half);
@@ -2320,8 +1984,7 @@ impl App {
         let full_span = axis.full_span_hz();
 
         let hz = axis.audio_of_fraction(at);
-        // Position within the view, with the mirror removed. Everything below
-        // works in that frame, so the direction of the axis does not appear.
+        // Position within the view, with the mirror removed. Everything below works in that frame, so the direction of the axis does not appear.
         let u = if axis.mirrored() { 1.0 - at } else { at };
 
         let zoom = (self.settings.waterfall.zoom * ZOOM_PER_NOTCH.powf(notches))
@@ -2363,9 +2026,7 @@ impl App {
         self.rig_profile_labels.clear();
         for entry in self.rig.profiles() {
             self.rig_profile_names.push(entry.name.clone());
-            // An unusable description is listed rather than hidden, and the
-            // marker is what tells the operator to look at the diagnostics
-            // underneath instead of at the cable.
+            // An unusable description is listed rather than hidden, and the marker is what tells the operator to look at the diagnostics underneath instead of at the cable.
             self.rig_profile_labels.push(if entry.usable {
                 entry.name.clone()
             } else {
@@ -2398,8 +2059,7 @@ impl App {
     }
 
     fn refresh_rig_issues(&mut self) {
-        // The buffer is moved out because the reader borrows the link and the
-        // destination lives in the same structure.
+        // The buffer is moved out because the reader borrows the link and the destination lives in the same structure.
         let mut issues = std::mem::take(&mut self.rig_issues);
         self.rig.profile_issues(&self.settings.rig.profile, &mut issues);
         self.rig_issues = issues;
@@ -2491,23 +2151,14 @@ impl App {
     }
 
     /// Frequency the readout names.
-    ///
-    /// The point being received rather than the dial, because the grid is drawn
-    /// through the same mapping and two statements about one point that disagree
-    /// are worse than either alone.
-    ///
-    /// Read by the drawing and by the hit test. A second derivation would be a
-    /// second chance for the two to disagree about which decade a character
-    /// carries, and the symptom of that is a digit that steps its neighbour.
+    /// The point being received rather than the dial, because the grid is drawn through the same mapping and two statements about one point that disagree are worse than either alone.
+    /// Read by the drawing and by the hit test. A second derivation would be a second chance for the two to disagree about which decade a character carries, and the symptom of that is a digit that steps its neighbour.
     fn readout_hz(&self) -> Option<i64> {
         self.axis().reference_rf().or_else(|| self.rig.display_hz())
     }
 
     /// True while the software oscillator can move the point being received.
-    ///
-    /// Demodulated audio has no such oscillator, a locked tuning point is an
-    /// operator decision that the receiver follows the dial, and a recording was
-    /// received through whatever oscillator was in force then.
+    /// Demodulated audio has no such oscillator, a locked tuning point is an operator decision that the receiver follows the dial, and a recording was received through whatever oscillator was in force then.
     fn local_tuning(&self) -> bool {
         self.settings.complex_signal()
             && self.settings.receiver.tune_enabled
@@ -2515,23 +2166,13 @@ impl App {
     }
 
     /// Moves the point the readout names by a stated amount.
-    ///
-    /// Which oscillator carries the move follows from the mode rather than from
-    /// the gesture. With independent tuning the software one carries it, so the
-    /// dial, the front panel of the transceiver and the far end all stay where
-    /// the operator left them; locked, the dial is the only oscillator there is.
-    ///
-    /// A step the captured span cannot hold falls through to the dial, and the
-    /// receiver keeps its place inside the span. The point moves by the stated
-    /// amount on either path, which is what the readout claims, and that is the
-    /// property the two have to share.
+    /// Which oscillator carries the move follows from the mode rather than from the gesture. With independent tuning the software one carries it, so the dial, the front panel of the transceiver and the far end all stay where the operator left them; locked, the dial is the only oscillator there is.
+    /// A step the captured span cannot hold falls through to the dial, and the receiver keeps its place inside the span. The point moves by the stated amount on either path, which is what the readout claims, and that is the property the two have to share.
     fn nudge_reference(&mut self, delta_hz: i64, prefer_rig: bool) {
         if delta_hz == 0 {
             return;
         }
-        // A modifier that silently does nothing is worse than one that is
-        // ignored, so the request only reaches the transceiver when the
-        // description can carry it.
+        // A modifier that silently does nothing is worse than one that is ignored, so the request only reaches the transceiver when the description can carry it.
         let use_local = self.local_tuning() && !(prefer_rig && self.rig.can_tune());
 
         if !use_local {
@@ -2548,22 +2189,17 @@ impl App {
         if self.rig.tune_by(delta_hz) {
             return;
         }
-        // The span is exhausted and the dial cannot move, so the point stops at
-        // the edge rather than reporting an arrival that did not happen.
+        // The span is exhausted and the dial cannot move, so the point stops at the edge rather than reporting an arrival that did not happen.
         self.settings.receiver.tune_hz = wanted.clamp(lo, hi);
     }
 
     /// Reads the pointer over the frequency readout and acts on it.
-    ///
-    /// Nothing happens during replay: the frequency of a recording is fixed, and
-    /// a gesture that moved the dial would put the picture and the markers out of
-    /// step with each other.
+    /// Nothing happens during replay: the frequency of a recording is fixed, and a gesture that moved the dial would put the picture and the markers out of step with each other.
     fn probe_readout(&mut self) {
         if !self.settings.rig.show_readout || self.replaying() {
             return;
         }
-        // Tested once rather than per notch, so a wheel over a readout nothing
-        // can move does not fill the log.
+        // Tested once rather than per notch, so a wheel over a readout nothing can move does not fill the log.
         if !self.local_tuning() && !self.rig.can_tune() {
             return;
         }
@@ -2583,13 +2219,10 @@ impl App {
         let lowest = if self.settings.rig.readout_fine { 0 } else { 1 };
         let readout = Readout::new(hz, lowest);
         let index = (probe.x / self.readout_char_w) as usize;
-        // A separator carries no decade, so a press on one falls through to the
-        // plain step rather than being rounded to a neighbouring digit.
+        // A separator carries no decade, so a press on one falls through to the plain step rather than being rounded to a neighbouring digit.
         let step = readout.step_at(index);
 
-        // Held, a digit repeats after a pause, which is what a front panel does.
-        // The timer runs on the digit rather than on the button, so sliding across
-        // the readout while held restarts it on the decade now under the pointer.
+        // Held, a digit repeats after a pause, which is what a front panel does. The timer runs on the digit rather than on the button, so sliding across the readout while held restarts it on the decade now under the pointer.
         let mut repeats = 0i64;
         let holding = self.settings.rig.readout_repeat && probe.right_down && step.is_some();
         if holding && index == self.readout_index {
@@ -2619,10 +2252,7 @@ impl App {
             }
         }
         if let Some(unit) = step {
-            // Clearing everything below the digit is what a front panel does,
-            // and it is the one action that cannot be reached by stepping. The
-            // remainder of the shown value rather than of the dial, which is the
-            // whole point of deriving both from one place.
+            // Clearing everything below the digit is what a front panel does, and it is the one action that cannot be reached by stepping. The remainder of the shown value rather than of the dial, which is the whole point of deriving both from one place.
             if probe.left {
                 self.nudge_reference(-hz.rem_euclid(unit), prefer_rig);
             }
@@ -2636,12 +2266,7 @@ impl App {
     }
 
     /// Hertz one pixel of the data area covers.
-    ///
-    /// Every grab radius is stated through this rather than in hertz. A radius
-    /// in hertz is a radius in pixels that changes with the span: half a
-    /// detector width is a hundred hertz, which at full span on a quadrature
-    /// input is well under one pixel, so a marker could only be grabbed by
-    /// landing exactly on its centre.
+    /// Every grab radius is stated through this rather than in hertz. A radius in hertz is a radius in pixels that changes with the span: half a detector width is a hundred hertz, which at full span on a quadrature input is well under one pixel, so a marker could only be grabbed by landing exactly on its centre.
     fn hz_per_pixel(&self) -> f32 {
         let width = self
             .gui
@@ -2653,15 +2278,10 @@ impl App {
     }
 
     /// Channel whose marker covers a frequency.
-    ///
-    /// The larger of half the channel width, which is the band the marker draws,
-    /// and a fixed distance in pixels, which is what makes the marker a target a
-    /// pointer can actually hit at any span.
+    /// The larger of half the channel width, which is the band the marker draws, and a fixed distance in pixels, which is what makes the marker a target a pointer can actually hit at any span.
     fn channel_at(&self, hz: f32) -> Option<u32> {
         /// Pixels either side of a marker that count as the marker.
-        ///
-        /// Ten is about the width of a fingertip on a pointing device and is the
-        /// distance every other grab handle in this interface uses.
+        /// Ten is about the width of a fingertip on a pointing device and is the distance every other grab handle in this interface uses.
         const GRAB_PIXELS: f32 = 10.0;
         let slack = self.hz_per_pixel() * GRAB_PIXELS;
 
@@ -2680,27 +2300,9 @@ impl App {
     }
 
     /// One frame of the keying gesture.
-    ///
-    /// ## What the press means
-    ///
-    /// A press on a marker selects that channel and holds it in place, so the
-    /// detailed readout, the monitor and the drag all refer to it. A press on
-    /// the marker that is already selected releases it, which is the only way
-    /// back: with a selection held every press moves it, so without a release
-    /// there is no gesture left to open a second channel.
-    ///
-    /// A press elsewhere moves the selected channel there when one is selected,
-    /// and opens a channel there when none is. Moving rather than opening is
-    /// what an operator means once they have chosen a channel: the alternative
-    /// fills the bank with detectors nobody asked for and retires them one by
-    /// one twelve seconds later.
-    ///
-    /// ## Why the target is latched
-    ///
-    /// The rest of the drag moves whatever the press decided. Recomputing it per
-    /// frame would hand the gesture to whichever marker the pointer crossed on
-    /// the way, so a move across a crowded band would drag three channels a
-    /// short distance each rather than one channel the whole way.
+    /// What the press means: A press on a marker selects that channel and holds it in place, so the detailed readout, the monitor and the drag all refer to it. A press on the marker that is already selected releases it, which is the only way back: with a selection held every press moves it, so without a release there is no gesture left to open a second channel.
+    /// A press elsewhere moves the selected channel there when one is selected, and opens a channel there when none is. Moving rather than opening is what an operator means once they have chosen a channel: the alternative fills the bank with detectors nobody asked for and retires them one by one twelve seconds later.
+    /// The target is latched: The rest of the drag moves whatever the press decided. Recomputing it per frame would hand the gesture to whichever marker the pointer crossed on the way, so a move across a crowded band would drag three channels a short distance each rather than one channel the whole way.
     fn apply_channel_gesture(&mut self, hz: f32, started: bool) {
         let _ = self.hz_per_pixel();
         if started {
@@ -2724,10 +2326,7 @@ impl App {
                     self.channel_drag = Some(focus);
                 }
                 None => {
-                    // The one path that snaps to a peak. A click on bare
-                    // spectrum states a neighbourhood rather than a frequency,
-                    // and the spectrum states where inside it the carrier is; a
-                    // drag must not snap, or it would jump away from the pointer.
+                    // The one path that snaps to a peak. A click on bare spectrum states a neighbourhood rather than a frequency, and the spectrum states where inside it the carrier is; a drag must not snap, or it would jump away from the pointer.
                     self.apply_manual_tune(hz);
                     self.channel_drag = Some(self.decode.status().cw_focus);
                     return;
@@ -2741,9 +2340,7 @@ impl App {
         };
         let placed = self.decode.move_channel(id, hz);
 
-        // A single channel has nowhere else to go, so the stated tone follows it
-        // and the automatic search is switched off: left running it would move
-        // the channel away on the next pass.
+        // A single channel has nowhere else to go, so the stated tone follows it and the automatic search is switched off: left running it would move the channel away on the next pass.
         if !self.settings.morse.multi_channel || self.settings.morse.max_channels <= 1 {
             self.settings.morse.auto_tone = false;
             self.settings.morse.tone_hz = placed;
@@ -2761,24 +2358,16 @@ impl App {
             .min(detector * 0.5)
             .max(bin_hz * 3.0);
 
-        // The bank reports where the channel was placed, which is not always
-        // what was asked for: a request within half a detector width of an edge
-        // is moved inside the band the detector can measure.
-        //
-        // The frequency is handed over as it is. An earlier floor of one hertz
-        // here silently discarded the sign, so every request below the tuning
-        // point landed at the bottom of the span whatever the two sided bounds
-        // downstream permitted.
+        // The bank reports where the channel was placed, which is not always what was asked for: a request within half a detector width of an edge is moved inside the band the detector can measure.
+        // The frequency is handed over as it is. An earlier floor of one hertz here silently discarded the sign, so every request below the tuning point landed at the bottom of the span whatever the two sided bounds downstream permitted.
         let placed = self.decode.tune_to(hz, bin_hz, radius, &self.settings);
 
         if !self.settings.morse.multi_channel || self.settings.morse.max_channels <= 1 {
-            // A single channel has nowhere else to go, so automatic tracking is
-            // switched off: left running it would move away on the next pass.
+            // A single channel has nowhere else to go, so automatic tracking is switched off: left running it would move away on the next pass.
             self.settings.morse.auto_tone = false;
             self.settings.morse.tone_hz = placed;
         }
-        // The mark tone of a shifted pair is the higher one by convention, so a
-        // click is read as the mark and the shift setting is kept.
+        // The mark tone of a shifted pair is the higher one by convention, so a click is read as the mark and the shift setting is kept.
         self.settings.rtty.auto_shift = false;
         self.settings.rtty.mark_hz = placed;
 
@@ -2815,10 +2404,7 @@ impl App {
         let mapping = match self.rig.mapping(&self.settings.rig, complex) {
             Some(m) => m,
             None => {
-                // Nothing to convert the click into: no reading yet, or a real
-                // input in a mode that places the carrier on the dial and the
-                // audio at baseband, where one audio frequency answers to two on
-                // the air.
+                // Nothing to convert the click into: no reading yet, or a real input in a mode that places the carrier on the dial and the audio at baseband, where one audio frequency answers to two on the air.
                 crate::log_warn!(
                     "app",
                     "no frequency mapping, a click cannot be turned into a dial position"
@@ -2843,14 +2429,8 @@ impl App {
     }
 
     /// Applies a detector width the operator dragged on the display.
-    ///
-    /// To the focused channel alone. Two stations on one band are rarely the same
-    /// width, and a bank wide setting also rebuilt every detector on every step
-    /// of the gesture, which discarded the level and timing estimates of the
-    /// channels the operator was not adjusting.
-    ///
-    /// The stated default follows it, so the next channel opens at the width the
-    /// operator last chose and the control in the panel agrees with the display.
+    /// To the focused channel alone. Two stations on one band are rarely the same width, and a bank wide setting also rebuilt every detector on every step of the gesture, which discarded the level and timing estimates of the channels the operator was not adjusting.
+    /// The stated default follows it, so the next channel opens at the width the operator last chose and the control in the panel agrees with the display.
     fn apply_bandwidth(&mut self, hz: f32) {
         let wanted = ((hz / BANDWIDTH_STEP_HZ).round() * BANDWIDTH_STEP_HZ)
             .clamp(BANDWIDTH_MIN_HZ, BANDWIDTH_MAX_HZ);
@@ -2871,14 +2451,8 @@ impl App {
     }
 
     /// Copies the decoded text the filter admits.
-    ///
-    /// Everything the filter admits rather than only what is on screen. The
-    /// operator set the filter to say which traffic they wanted, and the panel
-    /// height is not part of that statement.
-    ///
-    /// Lines are terminated the way this platform terminates them, because the
-    /// destination is another application on it and half of them treat a bare
-    /// line feed as no break at all.
+    /// Everything the filter admits rather than only what is on screen. The operator set the filter to say which traffic they wanted, and the panel height is not part of that statement.
+    /// Lines are terminated the way this platform terminates them, because the destination is another application on it and half of them treat a bare line feed as no break at all.
     fn copy_decode(&mut self) {
         let needle = self.decode_view.filter.trim().to_ascii_uppercase();
         let mut out = String::with_capacity(4096);
@@ -2901,8 +2475,11 @@ impl App {
             crate::log_info!("app", "nothing matches the filter, the clipboard is untouched");
             return;
         }
-        if self.window.set_clipboard_text(&out) {
+        // Refused while another application holds the clipboard, which is transient; repeating the gesture is left to the operator.
+        if self.gui.set_clipboard_text(&out) {
             crate::log_info!("app", "{} lines copied", lines);
+        } else {
+            crate::log_warn!("app", "the clipboard is held by another application");
         }
     }
 
@@ -2921,8 +2498,7 @@ impl App {
         let mut last_title_update = crate::core::Instant::now();
 
         while self.running {
-            // The event vector is moved out and back so the window can append
-            // into it without the application holding a borrow of itself.
+            // The event vector is moved out and back so the window can append into it without the application holding a borrow of itself.
             let mut queued = std::mem::take(&mut self.events);
             queued.clear();
             let alive = self.window.pump(&mut queued);
@@ -2939,9 +2515,7 @@ impl App {
             self.time += dt;
             self.frame_dt = dt;
 
-            // Nothing to draw while minimized; yield instead of spinning. The
-            // capture thread keeps running and the queue trimming below absorbs
-            // whatever piled up.
+            // Nothing to draw while minimized; yield instead of spinning. The capture thread keeps running and the queue trimming below absorbs whatever piled up.
             if self.minimized {
                 platform::sleep_ms(50);
                 continue;
@@ -2952,46 +2526,33 @@ impl App {
                 None => self.audio_status.clone(),
             };
 
-            // Before anything reads the rate, so a stream brought back on this
-            // frame is the one the chain is planned against rather than the one
-            // that just died.
+            // Before anything reads the rate, so a stream brought back on this frame is the one the chain is planned against rather than the one that just died.
             self.sync_recovery(dt);
 
-            // The chain follows whichever source is feeding it. A recording was
-            // made at whatever rate the chain settled on then, which is not
-            // necessarily the rate the device delivers now.
+            // The chain follows whichever source is feeding it. A recording was made at whatever rate the chain settled on then, which is not necessarily the rate the device delivers now.
             let rate = self.source_rate();
-            // Asked once and before either is synchronized, because both borrow
-            // the shell mutably and the answer belongs to the source rather than
-            // to them.
+            // Asked once and before either is synchronized, because both borrow the shell mutably and the answer belongs to the source rather than to them.
             let complex = self.signal_is_complex();
+            self.sync_pool();
             self.dsp.sync(&self.settings, rate);
             self.decode.sync(&self.settings, rate, complex);
 
-            // The two sided arrangement follows the source rather than the
-            // settings, and is therefore applied after the synchronization that
-            // took it from them. A recording states for itself whether it holds
-            // a quadrature pair, and no switch can change that after the fact.
+            // The two sided arrangement follows the source rather than the settings, and is therefore applied after the synchronization that took it from them. A recording states for itself whether it holds a quadrature pair, and no switch can change that after the fact.
             self.dsp.spectrum.set_complex(self.signal_is_complex());
 
             {
-                // Destructured because the call holds the engine mutably and the
-                // renderer mutably, and they are disjoint members.
+                // Destructured because the call holds the engine mutably and the renderer mutably, and they are disjoint members.
                 let App { dsp, settings, renderer, .. } = self;
                 dsp.sync_display(settings, renderer);
             }
 
-            // The link runs its own thread and publishes into a queue, so it is
-            // drained here for the same reason the capture queue is: nothing
-            // moves until somebody looks.
+            // The link runs its own thread and publishes into a queue, so it is drained here for the same reason the capture queue is: nothing moves until somebody looks.
             self.rig.sync(&self.settings.rig);
             self.rig.poll();
             self.sync_mode_link();
             self.sync_display_anchor();
 
-            // The recorder is told what the reception is before the audio it
-            // describes is drained, so a block opened this frame carries the
-            // state of this frame rather than of the previous one.
+            // The recorder is told what the reception is before the audio it describes is drained, so a block opened this frame carries the state of this frame rather than of the previous one.
             self.sync_record_meta();
             self.sync_replay(dt);
 
@@ -3023,8 +2584,7 @@ impl App {
                 break;
             }
 
-            // Frame pacing. With vertical synchronization on, present blocks and
-            // this limiter is a safety net for drivers that ignore the mode.
+            // Frame pacing. With vertical synchronization on, present blocks and this limiter is a safety net for drivers that ignore the mode.
             let target_fps = self.settings.ui.target_fps;
             if target_fps > 0 {
                 self.clock.limit(target_fps);
@@ -3100,18 +2660,44 @@ impl App {
                         Key::F(6) => {
                             self.focus_next_channel();
                         }
+                        // The keys below act only while no control holds the focus: a focused slider uses the same keys.
+                        // Left, right: one tune step, ten with shift. Control asks for the dial, as on the readout.
+                        Key::Left | Key::Right
+                            if !self.gui.wants_activation() && !self.replaying() =>
+                        {
+                            let mods = self.gui.mods();
+                            let step = self.settings.rig.tune_step_hz as i64
+                                * if mods.shift { 10 } else { 1 };
+                            let sign = if key == Key::Right { 1 } else { -1 };
+                            self.nudge_reference(sign * step, mods.ctrl);
+                        }
+                        // Up, down: one notch of magnification about the pointer, or about the middle of the view.
+                        Key::Up | Key::Down if !self.gui.wants_activation() => {
+                            let at = self.cursor_fraction.unwrap_or(0.5);
+                            self.apply_zoom(at, if key == Key::Up { 1.0 } else { -1.0 });
+                        }
+                        Key::Home if !self.gui.wants_activation() => {
+                            self.settings.waterfall.zoom = 1.0;
+                            self.settings.waterfall.view_centre = 0.5;
+                        }
+                        // Page keys: the decoded text, ten lines at a time.
+                        Key::PageUp | Key::PageDown if !self.gui.wants_activation() => {
+                            let limit = self.decode.log.len().saturating_sub(1) as i64;
+                            let by = if key == Key::PageUp { 10 } else { -10 };
+                            let wanted = self.decode_view.scroll as i64 + by;
+                            self.decode_view.scroll = wanted.clamp(0, limit.max(0)) as usize;
+                        }
+                        Key::Escape => {
+                            self.reference_hz = None;
+                        }
                         Key::Space if self.replaying() && !self.gui.wants_activation() => {
-                            // The transport of a replay is what the space bar
-                            // means everywhere, and it is the one control an
-                            // operator reaches for without looking.
+                            // The transport of a replay is what the space bar means everywhere, and it is the one control an operator reaches for without looking.
                             if let Some(r) = self.replay.as_ref() {
                                 let playing = r.status().playing;
                                 r.set_playing(!playing);
                             }
                         }
-                        // The tab strip is reachable from the keyboard because
-                        // switching view is the one action taken while both
-                        // hands are on the receiver rather than the pointer.
+                        // The tab strip is reachable from the keyboard because switching view is the one action taken while both hands are on the receiver rather than the pointer.
                         Key::Digit(d) if (1..=6).contains(&d) => {
                             self.tab = (d - 1) as usize;
                             self.settings.ui.show_settings_panel = true;
@@ -3152,16 +2738,11 @@ impl App {
         let white = self.renderer.white_texture();
         self.draw_list.begin(w, h, white);
 
-        // The channel view is refreshed once, before anything reads it: both the
-        // interface declaration and the marker drawing use the same snapshot, so
-        // a channel cannot appear in one and not in the other.
+        // The channel view is refreshed once, before anything reads it: both the interface declaration and the marker drawing use the same snapshot, so a channel cannot appear in one and not in the other.
         self.decode.channels(&mut self.channel_view);
         self.refresh_spot_rows();
 
-        // Interface scale follows the operator setting, which the panel can
-        // change in the same frame; recomputing here keeps them in step. The
-        // style is pushed once per frame rather than cached, so a control in the
-        // appearance section takes effect on the frame it was moved in.
+        // Interface scale follows the operator setting, which the panel can change in the same frame; recomputing here keeps them in step. The style is pushed once per frame rather than cached, so a control in the appearance section takes effect on the frame it was moved in.
         self.ui_scale = self.dpi_scale * self.settings.ui.scale;
         self.accent = Color::hex(self.settings.ui.accent_rgb);
         self.gui.theme.apply(self.accent, &self.settings.appearance);
@@ -3171,33 +2752,20 @@ impl App {
         let mono_px = (self.settings.ui.decode_font_size_pt * PT_TO_PX * scale).round().max(8.0);
         let time = self.time;
 
-        // The stored width is clamped every frame rather than only on a drag: a
-        // window that shrank, or a display factor that grew, can put a value
-        // written earlier outside what the current geometry allows.
-        //
-        // The floor is the width the current wording needs, measured by the
-        // widget system on the previous frame. The panel grows to it rather than
-        // cutting the labels: a translation that runs half again as long as the
-        // reference otherwise loses the end of every caption, which is the part
-        // that names the control. Bounded by the ceiling, so a wording that
-        // cannot fit at all leaves the panel usable instead of filling the
-        // window.
+        // The stored width is clamped every frame rather than only on a drag: a window that shrank, or a display factor that grew, can put a value written earlier outside what the current geometry allows.
+        // The floor is the width the current wording needs, measured by the widget system on the previous frame. The panel grows to it rather than cutting the labels: a translation that runs half again as long as the reference otherwise loses the end of every caption, which is the part that names the control. Bounded by the ceiling, so a wording that cannot fit at all leaves the panel usable instead of filling the window.
         let side_max = self.side_panel_max();
         let side_min = SIDE_PANEL_MIN.max(self.gui.panel_demand().min(side_max));
         self.settings.ui.side_panel_width =
             self.settings.ui.side_panel_width.clamp(side_min, side_max);
 
-        // The view is clamped every frame rather than only on a gesture: the
-        // magnification slider writes the value directly, and a rate change
-        // moves what a fraction of the span refers to.
+        // The view is clamped every frame rather than only on a gesture: the magnification slider writes the value directly, and a rate change moves what a fraction of the span refers to.
         self.settings.waterfall.zoom = self.settings.waterfall.zoom.clamp(1.0, ZOOM_MAX);
         let half = 0.5 / self.settings.waterfall.zoom;
         self.settings.waterfall.view_centre =
             self.settings.waterfall.view_centre.clamp(half, 1.0 - half);
 
-        // The tuning point is clamped every frame for the same reason, and a
-        // real input has no tuning point at all, which the empty range below
-        // expresses by forcing it to nought.
+        // The tuning point is clamped every frame for the same reason, and a real input has no tuning point at all, which the empty range below expresses by forcing it to nought.
         {
             let (lo, hi) = self.tune_bounds();
             self.settings.receiver.tune_hz = self.settings.receiver.tune_hz.clamp(lo, hi);
@@ -3205,21 +2773,14 @@ impl App {
 
         self.gui.starts_frame(Rect::new(0.0, 0.0, w, h), scale, ui_px, mono_px, time);
 
-        // The column ceilings are shares of the row, so the row width has to be
-        // known before anything is declared. Stated here rather than derived
-        // inside the widget system, because the panel width is an operator
-        // decision the widget system does not own.
+        // The column ceilings are shares of the row, so the row width has to be known before anything is declared. Stated here rather than derived inside the widget system, because the panel width is an operator decision the widget system does not own.
         self.gui.set_panel_width(self.settings.ui.side_panel_width);
 
-        // The readout is drawn over everything, so it is probed before the tree
-        // exists. Doing it afterwards would let a widget underneath act on the
-        // same press.
+        // The readout is drawn over everything, so it is probed before the tree exists. Doing it afterwards would let a widget underneath act on the same press.
         self.probe_readout();
 
         let stats = self.renderer.stats();
-        // The rate the path settled on rather than the one that was asked for.
-        // The reduction divides it and the resampler clamps it, so the two differ
-        // and only the first describes what the decoders are measuring against.
+        // The rate the path settled on rather than the one that was asked for. The reduction divides it and the resampler clamps it, so the two differ and only the first describes what the decoders are measuring against.
         let rate = self.source_rate();
         let queue_fill = match self.audio.as_ref() {
             Some(s) => s.available() as f32 / s.capacity().max(1) as f32,
@@ -3234,8 +2795,7 @@ impl App {
         let receiver_reference_hz = self.receiver_reference_hz();
         let window_maximized = self.window.is_maximized();
 
-        // The source decides three things the panel has to state consistently,
-        // so it is asked once here rather than at each call site.
+        // The source decides three things the panel has to state consistently, so it is asked once here rather than at each call site.
         let complex_signal = self.signal_is_complex();
         let replay_active = self.replaying();
         let replay_status = self.replay_status.clone();
@@ -3246,10 +2806,7 @@ impl App {
             .unwrap_or(0.0);
         let recorder_status = self.recorder_status.clone();
 
-        // The readout is taken before the declaration, because the areas it
-        // refers to are the ones the previous frame laid out. The gutter is
-        // removed here so a pointer resting in the label strip does not report a
-        // frequency it is not over.
+        // The readout is taken before the declaration, because the areas it refers to are the ones the previous frame laid out. The gutter is removed here so a pointer resting in the label strip does not report a frequency it is not over.
         let display_axis = self.axis();
         self.cursor_fraction = self
             .gui
@@ -3262,9 +2819,7 @@ impl App {
             None
         };
 
-        // Level under the pointer, from the same bins the trace is drawn from.
-        // Already computed and sitting beside the frequency, and it answers the
-        // one question the palette can otherwise only be squinted at for.
+        // Level under the pointer, from the same bins the trace is drawn from. Already computed and sitting beside the frequency, and it answers the one question the palette can otherwise only be squinted at for.
         let cursor_db = cursor_hz.and_then(|hz| {
             let bin_hz = self.dsp.spectrum.bin_hz();
             let bins = self.dsp.spectrum.bins();
@@ -3281,17 +2836,14 @@ impl App {
         let view_span_hz = display_axis.span_hz();
         let view_full = display_axis.is_full();
 
-        // The difference is computed here rather than in the panel, because both
-        // ends of it are audio frequencies this frame produced and the panel has
-        // neither the axis nor the pointer.
+        // The difference is computed here rather than in the panel, because both ends of it are audio frequencies this frame produced and the panel has neither the axis nor the pointer.
         let reference_hz = self.reference_hz;
         let reference_delta_hz = match (cursor_hz, reference_hz) {
             (Some(cursor), Some(reference)) => Some(cursor - reference),
             _ => None,
         };
 
-        // Reported so a display that looks wrong can be told apart from a signal
-        // that is. Both were asked about in the same breath once.
+        // Reported so a display that looks wrong can be told apart from a signal that is. Both were asked about in the same breath once.
         let mirrored = display_axis.mirrored();
         let working_hz = self.working_reference_hz();
 
@@ -3301,19 +2853,11 @@ impl App {
             .position(|l| l.as_str() == self.settings.ui.language.as_str())
             .unwrap_or(0);
 
-        // Named here rather than by the control library, see the note beside the
-        // function: the two keyed modes are bound to the sideband entries the
-        // other way round, so a label taken from the sideband reports each of
-        // them as the other.
+        // Named here rather than by the control library, see the note beside the function: the two keyed modes are bound to the sideband entries the other way round, so a label taken from the sideband reports each of them as the other.
         self.rig_mode = self.rig.mode().map(crate::rig::mode_label).unwrap_or("");
 
-        // Visible stations, as indices into the catalogue. Indices rather than
-        // references because the drawing pass borrows the catalogue immutably
-        // while the shell is held mutably, and a reference would tie the two
-        // borrows together for no benefit.
-        //
-        // Filled once, from the axis, so the markers and the list cannot
-        // disagree about which entries are in view.
+        // Visible stations, as indices into the catalogue. Indices rather than references because the drawing pass borrows the catalogue immutably while the shell is held mutably, and a reference would tie the two borrows together for no benefit.
+        // Filled once, from the axis, so the markers and the list cannot disagree about which entries are in view.
         self.visible_stations.clear();
         self.station_rows.clear();
         self.rig_segment.clear();
@@ -3340,8 +2884,7 @@ impl App {
                 );
             }
 
-            // The passband, on the air. What separates a station being worked
-            // from one merely in view.
+            // The passband, on the air. What separates a station being worked from one merely in view.
             let p0 = m.rf_of(self.settings.receiver.filter_low_hz);
             let p1 = m.rf_of(self.settings.receiver.filter_high_hz);
             let (pass_lo, pass_hi) = if p0 < p1 { (p0, p1) } else { (p1, p0) };
@@ -3350,9 +2893,7 @@ impl App {
                 if let Some(station) = self.stations.all().get(index) {
                     self.station_rows.push(panel::StationRow {
                         hz: station.hz,
-                        // Grouped the way the readout groups it, to two decimal
-                        // places of a kilohertz: finer than a marker can be
-                        // aimed at and coarse enough to read at a glance.
+                        // Grouped the way the readout groups it, to two decimal places of a kilohertz: finer than a marker can be aimed at and coarse enough to read at a glance.
                         frequency: Readout::new(station.hz, 2).text(),
                         text: station.describe(),
                         inside: station.hz >= pass_lo && station.hz <= pass_hi,
@@ -3361,14 +2902,9 @@ impl App {
             }
         }
 
-        // Monitor and link state are read out here rather than inside the block
-        // below. Both readers take the application by reference, and the block
-        // holds several of its fields mutably, so a call made from inside it
-        // would overlap with borrows already in force.
+        // Monitor and link state are read out here rather than inside the block below. Both readers take the application by reference, and the block holds several of its fields mutably, so a call made from inside it would overlap with borrows already in force.
         let feedback = self.monitor_feedback();
-        // Read out here for the same reason the monitor state is: the block below
-        // holds several fields of this structure mutably, and a read taken from
-        // inside it would overlap with borrows already in force.
+        // Read out here for the same reason the monitor state is: the block below holds several fields of this structure mutably, and a read taken from inside it would overlap with borrows already in force.
         let audio_recoveries = self.audio_recoveries;
         let rig_recoveries = self.rig_recoveries;
         let monitor_status = self.monitor_status.clone();
@@ -3376,10 +2912,7 @@ impl App {
         let rig_status = self.rig.status();
         let rig_frequency = self.rig.display_hz();
         let rig_mode = self.rig_mode;
-        // Refused during replay, which disables the band list, the readout and
-        // the click gesture in one place rather than in three. The frequency of
-        // a recording is fixed, and a dial moved from here would put the picture
-        // and the markers out of step with each other.
+        // Refused during replay, which disables the band list, the readout and the click gesture in one place rather than in three. The frequency of a recording is fixed, and a dial moved from here would put the picture and the markers out of step with each other.
         let rig_can_tune = self.rig.can_tune() && !replay_active;
 
         let mut tab = self.tab;
@@ -3534,17 +3067,8 @@ impl App {
         }
         self.window.set_cursor(self.gui.cursor());
 
-        // The scrub bar is a control the application draws, so its gestures are
-        // read here rather than in the declaration. A drag as well as a click:
-        // scrubbing is a continuous action, and a click at a time would make it
-        // a sequence of jumps through a recording rather than a sweep across it.
-        // Decoded text. The wheel walks back through the history and a click
-        // brings the receiver to the frequency the line came from, which is the
-        // shortest path from reading a call sign to hearing the station again.
-        //
-        // The control key multiplies the step, because a skimmer produces a few
-        // thousand lines an hour and a wheel that moved one at a time would need
-        // a hundred turns to reach anything.
+        // The scrub bar is a control the application draws, so its gestures are read here rather than in the declaration. A drag as well as a click: scrubbing is a continuous action, and a click at a time would make it a sequence of jumps through a recording rather than a sweep across it. Decoded text. The wheel walks back through the history and a click brings the receiver to the frequency the line came from, which is the shortest path from reading a call sign to hearing the station again.
+        // The control key multiplies the step, because a skimmer produces a few thousand lines an hour and a wheel that moved one at a time would need a hundred turns to reach anything.
         if let Some((_, notches)) = self.gui.custom_wheel(TAG_DECODE) {
             let step = if self.gui.mods().ctrl { 10 } else { 1 };
             let by = notches.round() as i64 * step;
@@ -3555,9 +3079,7 @@ impl App {
         if let Some((_, y)) = self.gui.custom_click(TAG_DECODE) {
             if let Some(rect) = self.gui.custom_rect(TAG_DECODE) {
                 let at = rect.y + y * rect.h;
-                // The frequency is tested rather than assumed: a status note
-                // carries none, and tuning to nought would move the receiver to
-                // the edge of the span for no reason the operator could see.
+                // The frequency is tested rather than assumed: a status note carries none, and tuning to nought would move the receiver to the edge of the span for no reason the operator could see.
                 if let Some(hit) = self.decode_hits.iter().find(|h| at >= h.top && at < h.bottom) {
                     if hit.hz > 0.0 {
                         cmd.decode_tune_hz = Some(hit.hz);
@@ -3576,12 +3098,7 @@ impl App {
             cmd.replay_seek = Some(drag.x);
         }
 
-        // Four passes, in this order and for one reason. The reserved areas are
-        // opaque and are drawn by the application rather than by the widget
-        // system, so they have to land between the tree that reserved them and
-        // the layers that must cover everything. The readout sits above them and
-        // below an open list: a list is modal, and a modal element that cannot
-        // be seen still owns the pointer.
+        // Four passes, in this order and for one reason. The reserved areas are opaque and are drawn by the application rather than by the widget system, so they have to land between the tree that reserved them and the layers that must cover everything. The readout sits above them and below an open list: a list is modal, and a modal element that cannot be seen still owns the pointer.
         {
             let App { gui, fonts, draw_list, .. } = self;
             gui.draw_tree(fonts, draw_list);
@@ -3596,14 +3113,8 @@ impl App {
         }
 
                 // Window edge. Drawn last and over everything, because it is the edge: a
-        // popup or a readout reaching past it would read as a window without
-        // one. Dropped when maximized, where the window meets the screen and a
-        // line there reads as a gap rather than as a boundary.
-        //
-        // The colour states focus. That is the only signal left after the system
-        // caption is gone, and it is the one an operator running two receivers
-        // needs. Thickness is not a setting: one pixel and two are the only
-        // sane values, and the second is a border rather than an edge.
+        // popup or a readout reaching past it would read as a window without one. Dropped when maximized, where the window meets the screen and a line there reads as a gap rather than as a boundary.
+        // The colour states focus. That is the only signal left after the system caption is gone, and it is the one an operator running two receivers needs. Thickness is not a setting: one pixel and two are the only sane values, and the second is a border rather than an edge.
         if self.settings.appearance.custom_frame && !window_maximized {
             let thickness = self.gui.line(1.0);
             let color = if self.gui.window_focused() {
@@ -3617,8 +3128,7 @@ impl App {
 
         self.draw_list.end();
 
-        // Commands run after the declaration so the settings the layout read are
-        // not mutated underneath it.
+        // Commands run after the declaration so the settings the layout read are not mutated underneath it.
         if cmd.clear_log {
             self.decode.log.clear();
             self.decode_view.scroll = 0;
@@ -3630,10 +3140,7 @@ impl App {
             self.copy_decode();
         }
         if let Some(hz) = cmd.decode_tune_hz {
-            // The same dispatch a click on the display takes, because the
-            // gesture means the same thing: bring the receiver to this
-            // frequency. Which of the two things moves follows from the mode
-            // rather than from where the click landed.
+            // The same dispatch a click on the display takes, because the gesture means the same thing: bring the receiver to this frequency. Which of the two things moves follows from the mode rather than from where the click landed.
             if self.settings.sdr_mode() {
                 self.apply_receiver_tune(hz);
             } else {
@@ -3700,8 +3207,7 @@ impl App {
             crate::core::log::set_level(level);
         }
 
-        // Recording. Stopping precedes starting so a restart is one gesture
-        // rather than two, and the segment directory is reread by both.
+        // Recording. Stopping precedes starting so a restart is one gesture rather than two, and the segment directory is reread by both.
         if cmd.stop_record {
             self.stop_recording();
         }
@@ -3715,9 +3221,7 @@ impl App {
             self.export_segment(index);
         }
 
-        // Replay. Closing precedes opening for the same reason, and both are
-        // applied before the transport: a transport command names a stream, and
-        // the one it names is whichever is open after these two.
+        // Replay. Closing precedes opening for the same reason, and both are applied before the transport: a transport command names a stream, and the one it names is whichever is open after these two.
         if cmd.close_replay {
             self.close_replay();
         }
@@ -3728,9 +3232,7 @@ impl App {
             if let Some(play) = cmd.replay_play {
                 stream.set_playing(play);
             }
-            // The rate and the two switches are applied before any movement,
-            // because a seek empties the queue and whatever refills it should
-            // already be produced under the settings the operator just chose.
+            // The rate and the two switches are applied before any movement, because a seek empties the queue and whatever refills it should already be produced under the settings the operator just chose.
             if let Some(speed) = cmd.replay_speed {
                 stream.set_speed(speed);
             }
@@ -3751,8 +3253,7 @@ impl App {
             }
         }
 
-        // Window chrome. The frame switch goes first: the other three act on the
-        // window as it is, and changing the frame recomputes its geometry.
+        // Window chrome. The frame switch goes first: the other three act on the window as it is, and changing the frame recomputes its geometry.
         if cmd.frame_changed {
             self.window.set_custom_frame(self.settings.appearance.custom_frame);
         }
@@ -3763,16 +3264,12 @@ impl App {
         } else if cmd.window_toggle_max {
             self.window.toggle_maximize();
         } else if cmd.window_drag {
-            // The system move loop takes the capture and consumes the release,
-            // so the interface would otherwise carry a held button into the next
-            // frame and a widget would act on a press that has already ended.
+            // The system move loop takes the capture and consumes the release, so the interface would otherwise carry a held button into the next frame and a widget would act on a press that has already ended.
             self.window.begin_move();
             self.gui.release_pointer();
         }
 
-        // The view is moved before anything is turned into a frequency, so a
-        // click and a wheel arriving in the same frame agree about which axis
-        // they mean.
+        // The view is moved before anything is turned into a frequency, so a click and a wheel arriving in the same frame agree about which axis they mean.
         if let Some((at, notches)) = cmd.zoom_at {
             self.apply_zoom(self.axis_fraction(at), notches);
         }
@@ -3819,9 +3316,7 @@ impl App {
             }
         }
 
-        // Positions arrive as fractions of the reserved area and are turned into
-        // frequencies here, which is the only place the axis exists. Each is
-        // applied exactly once.
+        // Positions arrive as fractions of the reserved area and are turned into frequencies here, which is the only place the axis exists. Each is applied exactly once.
         if let Some(t) = cmd.mark_reference {
             let hz = display_axis.audio_of_fraction(self.axis_fraction(t));
             self.reference_hz = Some(hz);
@@ -3845,11 +3340,7 @@ impl App {
         }
         if let Some(t) = cmd.bandwidth_fraction {
             let hz = display_axis.audio_of_fraction(self.axis_fraction(t));
-            // The focused channel is the one being adjusted, so its own centre
-            // is what the pointer distance is measured from. Asked of the bank
-            // rather than tested against nought: on a two sided spectrum a
-            // channel below the tuning point has a negative centre and is not
-            // an absent one.
+            // The focused channel is the one being adjusted, so its own centre is what the pointer distance is measured from. Asked of the bank rather than tested against nought: on a two sided spectrum a channel below the tuning point has a negative centre and is not an absent one.
             let centre = if self.decode.status().cw_channels > 0 {
                 self.decode.status().cw_tone_hz
             } else {
@@ -3870,11 +3361,7 @@ impl App {
         // --------------------------------------------------------- rendering
 
     /// Fills the areas the layout reserved for the application.
-    ///
-    /// Every colour and every switch the drawing needs is copied out before the
-    /// structure is destructured. The alternative is reading the theme from
-    /// inside the block, which cannot be done: the block holds the draw list
-    /// mutably and the theme lives beside it.
+    /// Every colour and every switch the drawing needs is copied out before the structure is destructured. The alternative is reading the theme from inside the block, which cannot be done: the block holds the draw list mutably and the theme lives beside it.
     fn draw_reserved_areas(&mut self, mono_px: f32) {
         let spectrum_full = self.gui.custom_rect(TAG_SPECTRUM);
         let waterfall_full = self.gui.custom_rect(TAG_WATERFALL);
@@ -3887,9 +3374,7 @@ impl App {
 
         let look = DataLook {
             scale,
-            // Smaller than the interface font. An axis is read by position and
-            // the number only confirms it, so a label at the same size as a
-            // control caption competes with the data for attention.
+            // Smaller than the interface font. An axis is read by position and the number only confirms it, so a label at the same size as a control caption competes with the data for attention.
             label_px: (mono_px * 0.72).round().max(8.0),
             accent: self.accent,
             text: self.gui.theme.text,
@@ -3901,11 +3386,7 @@ impl App {
             held: self.gui.theme.text_disabled,
             monitor: self.gui.theme.monitor,
             station: Color::hex(0xE8C84A),
-            // Light enough to read the data through. At any useful strength the
-            // shade covers half the width on a real input, where the passband
-            // ends at three kilohertz and the display runs to the Nyquist
-            // frequency, and a dark half reads as a fault rather than as a
-            // setting. The boundary carries the meaning instead.
+            // Light enough to read the data through. At any useful strength the shade covers half the width on a real input, where the passband ends at three kilohertz and the display runs to the Nyquist frequency, and a dark half reads as a fault rather than as a setting. The boundary carries the meaning instead.
             shade: self.gui.theme.background.with_alpha(0.22),
             shade_edge: self.gui.theme.border_strong,
             edge_grab: self.gui.m(self.gui.theme.edge_grab),
@@ -3923,15 +3404,22 @@ impl App {
             crosshair: self.settings.appearance.crosshair,
         };
 
-        // The two colours the meter needs and the data area does not. Copied
-        // separately rather than added to the structure above, so the structure
-        // stays a description of the data area alone.
+        // The two colours the meter needs and the data area does not. Copied separately rather than added to the structure above, so the structure stays a description of the data area alone.
         let meter_well = self.gui.theme.surface_dark;
         let meter_border = self.gui.theme.border;
 
         let gutter_left = self.gutter_left();
         let gutter_bottom = self.gutter_bottom();
         let cursor = self.cursor_fraction;
+        // Caption of the pointer label: the frequency on the air when the axis has a mapping, the audio frequency otherwise.
+        let cursor_caption = if self.settings.waterfall.show_cursor_readout {
+            cursor.map(|t| match axis.rf_of_fraction(t) {
+                Some(rf) => Readout::new(rf, 0).text(),
+                None => format!("{:.0} Hz", axis.audio_of_fraction(t)),
+            })
+        } else {
+            None
+        };
 
         let show_grid = self.settings.waterfall.show_grid;
         let show_level_grid = self.settings.waterfall.show_level_grid;
@@ -3945,19 +3433,13 @@ impl App {
         let decoder = self.decode.status();
         let mode = decoder.mode;
         let estimate = self.decode.estimate();
-        // The width is per channel now, so the marker reads it from the channel
-        // rather than from one figure describing the bank.
+        // The width is per channel now, so the marker reads it from the channel rather than from one figure describing the bank.
         let focus = decoder.cw_focus;
         let listen = self.listen_band;
         let replaying = self.replaying();
 
-        // The band the receiver filter passes, and the point the readout names.
-        // Two marks rather than one, because for a sideband mode they are
-        // different frequencies and only the second is the one an operator logs.
-        //
-        // Neither is drawn during replay. The receiver chain is not in the path
-        // then, so a band drawn from its settings would claim a filter that is
-        // not filtering anything.
+        // The band the receiver filter passes, and the point the readout names. Two marks rather than one, because for a sideband mode they are different frequencies and only the second is the one an operator logs.
+        // Neither is drawn during replay. The receiver chain is not in the path then, so a band drawn from its settings would claim a filter that is not filtering anything.
         let (receiver_band, receiver_vfo) = if sdr && !replaying {
             (
                 Some(self.settings.receiver.absolute_band()),
@@ -3967,11 +3449,7 @@ impl App {
             (None, None)
         };
 
-        // Frequencies the notch removes, in the display frame. Two on a
-        // quadrature input: the notch runs after the detector and the detector
-        // output is real, so one setting removes a component on each side of the
-        // reference. Drawing only the stated one would leave the operator
-        // hunting for why a signal on the other side vanished.
+        // Frequencies the notch removes, in the display frame. Two on a quadrature input: the notch runs after the detector and the detector output is real, so one setting removes a component on each side of the reference. Drawing only the stated one would leave the operator hunting for why a signal on the other side vanished.
         let mut notch_marks: [f32; 2] = [0.0, 0.0];
         let mut notch_count = 0usize;
         let mut notch_width = 0.0f32;
@@ -3992,9 +3470,7 @@ impl App {
         let reference = self.reference_hz;
         let time_axis = self.settings.waterfall.time_axis;
         let waterfall_rows = self.dsp.waterfall.rows();
-        // The rate the lines are actually produced at rather than the one that
-        // was asked for. The hop is clamped by the transform size, so the two
-        // differ at the extremes and the axis has to describe what happened.
+        // The rate the lines are actually produced at rather than the one that was asked for. The hop is clamped by the transform size, so the two differ at the extremes and the axis has to describe what happened.
         let lines_per_second = {
             let hop = self.dsp.spectrum.hop().max(1);
             self.dsp.spectrum.sample_rate() as f32 / hop as f32
@@ -4002,9 +3478,7 @@ impl App {
         let show_average =
             self.settings.waterfall.show_average_trace && self.settings.waterfall.spectrum_visible;
 
-        // The decoder passband bounds where a channel may be opened, which is a
-        // skimmer question. Held under the same switch as every other overlay,
-        // so one control removes everything the application draws over the data.
+        // The decoder passband bounds where a channel may be opened, which is a skimmer question. Held under the same switch as every other overlay, so one control removes everything the application draws over the data.
         let passband = if sdr || !mark_decoders {
             None
         } else {
@@ -4035,8 +3509,7 @@ impl App {
 
         if let Some(full) = waterfall_full {
             draw_list.push_clip(full);
-            // The gutters carry the same background as the data, so the two read
-            // as one instrument rather than as a picture inside a frame.
+            // The gutters carry the same background as the data, so the two read as one instrument rather than as a picture inside a frame.
             draw_list.fill_rect(full, look.background);
 
             let data = Rect::from_min_max(
@@ -4085,8 +3558,7 @@ impl App {
                 if look.crosshair {
                     Self::draw_crosshair(draw_list, data, cursor, &look);
                 }
-                // Last, and into the gutter rather than the data, so nothing
-                // above has to be aware of it.
+                // Last, and into the gutter rather than the data, so nothing above has to be aware of it.
                 if time_axis {
                     Self::draw_time_axis(
                         draw_list,
@@ -4108,10 +3580,7 @@ impl App {
 
             let data = Rect::from_min_max(full.x + gutter_left, full.y, full.right(), full.bottom());
             if !data.is_empty() {
-                // Both grids go under everything else. A trace crossing a grid
-                // line has to be the thing that is read, and a line drawn over
-                // it would break the trace into segments at exactly the levels
-                // an operator is comparing against.
+                // Both grids go under everything else. A trace crossing a grid line has to be the thing that is read, and a line drawn over it would break the trace into segments at exactly the levels an operator is comparing against.
                 if show_grid {
                     Self::draw_frequency_grid(draw_list, fonts, data, &axis, &look, 0.0);
                 }
@@ -4121,10 +3590,7 @@ impl App {
                     );
                 }
 
-                // The tracker trace is what the channel allocator actually
-                // searches: a decayed peak hold, which keeps an intermittent
-                // keyed carrier at its real level instead of at whatever the
-                // current frame caught.
+                // The tracker trace is what the channel allocator actually searches: a decayed peak hold, which keeps an intermittent keyed carrier at its real level instead of at whatever the current frame caught.
                 if show_held && !sdr {
                     Self::draw_trace(
                         draw_list,
@@ -4138,9 +3604,7 @@ impl App {
                         false,
                     );
                 }
-                // Under everything else, because it is the weakest statement:
-                // what has been there for several seconds, which on a busy band
-                // is the noise floor plus whatever nobody has switched off.
+                // Under everything else, because it is the weakest statement: what has been there for several seconds, which on a busy band is the noise floor plus whatever nobody has switched off.
                 if show_average {
                     Self::draw_trace(
                         draw_list,
@@ -4216,6 +3680,27 @@ impl App {
             draw_list.pop_clip();
         }
 
+        // Hairline between the trace and the history, which share one background.
+        if let (Some(trace), Some(_)) = (spectrum_full, waterfall_full) {
+            draw_list.hline(trace.x, trace.right(), trace.bottom() - 1.0, 1.0, look.grid_major);
+        }
+        // Pointer label: in the trace area when it is shown, in the history otherwise.
+        let label_host = match (spectrum_full, waterfall_full) {
+            (Some(full), _) => {
+                Some(Rect::from_min_max(full.x + gutter_left, full.y, full.right(), full.bottom()))
+            }
+            (None, Some(full)) => Some(Rect::from_min_max(
+                full.x + gutter_left,
+                full.y,
+                full.right(),
+                full.bottom() - gutter_bottom,
+            )),
+            (None, None) => None,
+        };
+        if let Some(host) = label_host {
+            Self::draw_cursor_label(draw_list, fonts, host, cursor, cursor_caption.as_deref(), &look);
+        }
+
         if let Some(r) = decode_rect {
             Self::draw_decode(
                 draw_list,
@@ -4229,9 +3714,7 @@ impl App {
                 decode_hits,
             );
         } else {
-            // The panel is not declared this frame, so the rectangles from the
-            // last one describe a place nothing is drawn. A click against them
-            // would tune to a line the operator cannot see.
+            // The panel is not declared this frame, so the rectangles from the last one describe a place nothing is drawn. A click against them would tune to a line the operator cannot see.
             decode_hits.clear();
         }
 
@@ -4260,12 +3743,7 @@ impl App {
     }
 
     /// Marks the frequencies the notch removes.
-    ///
-    /// Dashed, and in a colour of its own. Both are needed: the colour is the
-    /// faster read and the dashes are what keep it apart from the passband and
-    /// the monitor band for a reader whose colour vision differs. The shade is
-    /// light, because the trace underneath still shows what is being removed and
-    /// erasing it would be a claim about the signal rather than about the filter.
+    /// Dashed, and in a colour of its own. Both are needed: the colour is the faster read and the dashes are what keep it apart from the passband and the monitor band for a reader whose colour vision differs. The shade is light, because the trace underneath still shows what is being removed and erasing it would be a claim about the signal rather than about the filter.
     fn draw_notch(
         list: &mut DrawList,
         r: Rect,
@@ -4305,8 +3783,7 @@ impl App {
                 list.vline(x, y, end, thickness, look.notch);
                 y = end + dash;
             }
-            // A short solid bar at the top, so the mark is findable where the
-            // dashes fall between two bright rows of a busy picture.
+            // A short solid bar at the top, so the mark is findable where the dashes fall between two bright rows of a busy picture.
             list.fill_rect(
                 Rect::new(
                     x,
@@ -4320,10 +3797,7 @@ impl App {
     }
 
     /// Marks the point a measurement is taken from.
-    ///
-    /// One line and no label. The number belongs in the status line, where a
-    /// number belongs; a label here would have to be placed somewhere, and every
-    /// placement is wrong for some position of the marker.
+    /// One line and no label. The number belongs in the status line, where a number belongs; a label here would have to be placed somewhere, and every placement is wrong for some position of the marker.
     fn draw_reference(
         list: &mut DrawList,
         r: Rect,
@@ -4350,19 +3824,9 @@ impl App {
     }
 
     /// Age of the history down the left gutter of the waterfall.
-    ///
-    /// The waterfall says what was received and not when. The line rate is known
-    /// exactly, so the age of a row is arithmetic rather than a measurement, and
-    /// it is what an operator needs when they are waiting for a transmission at
-    /// a stated time or judging how long a station has been working.
-    ///
-    /// Stated as an age rather than as a clock. What is being asked is how long
-    /// ago, and a wall clock forces the reader to subtract.
-    ///
-    /// The tick reaches a few pixels into the data, because a label with nothing
-    /// beside it has to be read across an empty gutter and the eye loses the
-    /// row. A full line across the picture would be worse: the picture is the
-    /// thing being read.
+    /// The waterfall says what was received and not when. The line rate is known exactly, so the age of a row is arithmetic rather than a measurement, and it is what an operator needs when they are waiting for a transmission at a stated time or judging how long a station has been working.
+    /// Stated as an age rather than as a clock. What is being asked is how long ago, and a wall clock forces the reader to subtract.
+    /// The tick reaches a few pixels into the data, because a label with nothing beside it has to be read across an empty gutter and the eye loses the row. A full line across the picture would be worse: the picture is the thing being read.
     #[allow(clippy::too_many_arguments)]
     fn draw_time_axis(
         list: &mut DrawList,
@@ -4406,8 +3870,7 @@ impl App {
                 format!("{:.0}s", age)
             };
             let w = fonts.measure(&caption, FontId::Mono, look.label_px);
-            // Right aligned against the tick, so the numbers form a column
-            // whatever their width.
+            // Right aligned against the tick, so the numbers form a column whatever their width.
             let x = (r.x - reach - 2.0 * look.scale - w).max(r.x - gutter);
             fonts.draw_text(
                 list,
@@ -4423,13 +3886,7 @@ impl App {
     }
 
     /// Vertical line under the pointer, across the data area.
-    ///
-    /// Two lines rather than a full crosshair: the horizontal one would state a
-    /// level, and a level under the pointer is not a fact about the signal, only
-    /// about where the pointer happens to be. The vertical one states a
-    /// frequency, which is what the whole display is indexed by, and it is the
-    /// only way to compare a peak of the trace against a stripe in the history
-    /// without a straight edge.
+    /// Two lines rather than a full crosshair: the horizontal one would state a level, and a level under the pointer is not a fact about the signal, only about where the pointer happens to be. The vertical one states a frequency, which is what the whole display is indexed by, and it is the only way to compare a peak of the trace against a stripe in the history without a straight edge.
     fn draw_crosshair(list: &mut DrawList, r: Rect, cursor: Option<f32>, look: &DataLook) {
         let t = match cursor {
             Some(t) => t,
@@ -4440,6 +3897,43 @@ impl App {
         }
         let x = (r.x + r.w * t.clamp(0.0, 1.0)).round();
         list.vline(x, r.y, r.bottom(), (1.0 * look.scale).max(1.0), look.accent.with_alpha(0.40));
+    }
+
+    /// Frequency under the pointer, in a box beside the crosshair at the bottom edge of the area.
+    /// Placement: right of the line, left of it where the box would leave the area. The bottom edge keeps it clear of the channel captions and of the readout, which sit at the top.
+    fn draw_cursor_label(
+        list: &mut DrawList,
+        fonts: &mut FontSystem,
+        r: Rect,
+        cursor: Option<f32>,
+        caption: Option<&str>,
+        look: &DataLook,
+    ) {
+        let (t, caption) = match (cursor, caption) {
+            (Some(t), Some(c)) => (t, c),
+            _ => return,
+        };
+        if r.is_empty() {
+            return;
+        }
+        let x = (r.x + r.w * t.clamp(0.0, 1.0)).round();
+        let pad = (3.0 * look.scale).round();
+        let width = (fonts.measure(caption, FontId::Mono, look.label_px) + pad * 2.0).round();
+        let height = (look.label_px + pad * 2.0).round();
+        let left = if x + pad + width > r.right() { x - pad - width } else { x + pad };
+        let frame = Rect::new(left, (r.bottom() - height - pad).round(), width, height);
+
+        list.fill_rect(frame, look.background.with_alpha(0.88));
+        list.stroke_rect(frame, (1.0 * look.scale).max(1.0), look.grid_major);
+        fonts.draw_text(
+            list,
+            (frame.x + pad).round(),
+            fonts.baseline_centered(FontId::Mono, look.label_px, frame.y, frame.h),
+            caption,
+            FontId::Mono,
+            look.label_px,
+            look.text,
+        );
     }
 
     /// Marks the part of the display the channel allocator does not look at.
@@ -4474,15 +3968,8 @@ impl App {
     }
 
     /// Vertical lines at a round step, with the labels in the bottom gutter.
-    ///
-    /// Two strengths rather than one. A grid of uniform lines forces the eye to
-    /// count them to find a position; a grid where every fifth is stronger is
-    /// read directly, which is the whole reason a printed scale is marked that
-    /// way.
-    ///
-    /// A major line is a multiple of the step times the interval rather than the
-    /// n-th line drawn, so the pattern stays fixed to the frequencies as the
-    /// view pans instead of walking with it.
+    /// Two strengths rather than one. A grid of uniform lines forces the eye to count them to find a position; a grid where every fifth is stronger is read directly, which is the whole reason a printed scale is marked that way.
+    /// A major line is a multiple of the step times the interval rather than the n-th line drawn, so the pattern stays fixed to the frequencies as the view pans instead of walking with it.
     fn draw_frequency_grid(
         list: &mut DrawList,
         fonts: &mut FontSystem,
@@ -4542,8 +4029,7 @@ impl App {
                 }
             }
             None => {
-                // Audio axis. The smallest round step that keeps the lines apart
-                // at the current width.
+                // Audio axis. The smallest round step that keeps the lines apart at the current width.
                 let span = axis.span_hz();
                 let mut step_hz = 100.0f32;
                 for candidate in [100.0f32, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0] {
@@ -4583,10 +4069,7 @@ impl App {
     }
 
     /// Horizontal lines at round levels, with the scale in the left gutter.
-    ///
-    /// The frequency grid answers where a signal is; without this one there is
-    /// no way to answer how strong it is except from a meter, and a meter reads
-    /// the whole passband rather than the one trace being looked at.
+    /// The frequency grid answers where a signal is; without this one there is no way to answer how strong it is except from a meter, and a meter reads the whole passband rather than the one trace being looked at.
     fn draw_level_grid(
         list: &mut DrawList,
         fonts: &mut FontSystem,
@@ -4603,9 +4086,7 @@ impl App {
         let min_spacing = (look.label_px * 2.0).max(24.0 * look.scale);
         let every = look.major_every.max(1) as i64;
 
-        // The smallest round step that keeps two lines from touching. Ten
-        // decibels is what a receiver scale uses; the others cover a display
-        // range set very wide or very narrow.
+        // The smallest round step that keeps two lines from touching. Ten decibels is what a receiver scale uses; the others cover a display range set very wide or very narrow.
         let mut step = 50.0f32;
         for candidate in [5.0f32, 10.0, 20.0, 50.0] {
             step = candidate;
@@ -4625,8 +4106,7 @@ impl App {
             if look.labels && major && gutter > 0.0 {
                 let caption = format!("{:.0}", db);
                 let w = fonts.measure(&caption, FontId::Mono, look.label_px);
-                // Right aligned against the data edge, so the numbers form a
-                // column whatever their width.
+                // Right aligned against the data edge, so the numbers form a column whatever their width.
                 let x = (r.x - 3.0 * look.scale - w).max(r.x - gutter);
                 let baseline = y + look.label_px * 0.36;
                 fonts.draw_text(
@@ -4639,8 +4119,7 @@ impl App {
                     look.faint,
                 );
             } else if look.labels && major {
-                // No gutter: the label has to sit on the data, so it is kept
-                // clear of the two edges where the other axis puts its own.
+                // No gutter: the label has to sit on the data, so it is kept clear of the two edges where the other axis puts its own.
                 if y > r.y + look.label_px && y < r.bottom() - look.label_px {
                     let caption = format!("{:.0}", db);
                     fonts.draw_text(
@@ -4659,16 +4138,8 @@ impl App {
     }
 
     /// Spectrum trace, with an optional shade under it.
-    ///
-    /// Only the bins the view covers are drawn, one segment per horizontal
-    /// pixel, taking the strongest bin of each column so a narrow carrier is
-    /// never skipped by the reduction. When the view is narrower than the pixel
-    /// count the same bin serves several columns, which is the honest picture:
-    /// the transform has no more detail to show.
-    ///
-    /// The shade is emitted in a pass of its own. Interleaving it with the line
-    /// would put the fill of one column over the segment that ends in it, and
-    /// the trace would come out dashed.
+    /// Only the bins the view covers are drawn, one segment per horizontal pixel, taking the strongest bin of each column so a narrow carrier is never skipped by the reduction. When the view is narrower than the pixel count the same bin serves several columns, which is the honest picture: the transform has no more detail to show.
+    /// The shade is emitted in a pass of its own. Interleaving it with the line would put the fill of one column over the segment that ends in it, and the trace would come out dashed.
     #[allow(clippy::too_many_arguments)]
     fn draw_trace(
         list: &mut DrawList,
@@ -4697,9 +4168,7 @@ impl App {
         let mirrored = axis.mirrored();
         let step = r.w / (columns - 1) as f32;
 
-        // Column peak, in screen coordinates. Computed twice rather than stored
-        // in a scratch buffer: the cost is a few thousand comparisons and the
-        // alternative is an allocation on the drawing path.
+        // Column peak, in screen coordinates. Computed twice rather than stored in a scratch buffer: the cost is a few thousand comparisons and the alternative is an allocation on the drawing path.
         let point = |c: usize| -> (f32, f32) {
             let source = if mirrored { columns - 1 - c } else { c };
             let a = source * n / columns;
@@ -4723,8 +4192,7 @@ impl App {
                 if h <= 0.5 {
                     continue;
                 }
-                // One pixel of overlap keeps a seam from appearing between two
-                // adjacent columns after rounding.
+                // One pixel of overlap keeps a seam from appearing between two adjacent columns after rounding.
                 list.gradient_v(
                     Rect::new(x.round(), y.round(), step.max(1.0).ceil(), h),
                     top,
@@ -4743,8 +4211,7 @@ impl App {
         }
     }
 
-    /// Marks every keying channel: a shaded band the width of the detector, a
-    /// centre line and, on the focused channel, a handle at each edge.
+    /// Marks every keying channel: a shaded band the width of the detector, a centre line and, on the focused channel, a handle at each edge.
     #[allow(clippy::too_many_arguments)]
     fn draw_channel_markers(
         list: &mut DrawList,
@@ -4763,10 +4230,7 @@ impl App {
         let thickness = (1.0 * look.scale).max(1.0);
 
         for ch in channels {
-            // No test against nought. On a two sided spectrum every frequency is
-            // a real position and the tuning point itself is nought, so a guard
-            // there hid every channel below the dial: the detector ran, decoded
-            // and reported, and nothing on screen said where it was.
+            // No test against nought. On a two sided spectrum every frequency is a real position and the tuning point itself is nought, so a guard there hid every channel below the dial: the detector ran, decoded and reported, and nothing on screen said where it was.
             let strong = ch.focused || (focus == 0 && channels.len() == 1);
             let band_alpha = if strong { 0.14 } else { 0.06 };
             let line = if strong {
@@ -4791,9 +4255,7 @@ impl App {
             let cx = to_x(ch.hz).round();
             list.vline(cx, r.y, r.bottom(), thickness, line);
 
-            // A grip at the top of the centre line. At full span the shaded band
-            // is under a pixel wide, so without it there is nothing on screen to
-            // aim a press at and the channel can only be grabbed by luck.
+            // A grip at the top of the centre line. At full span the shaded band is under a pixel wide, so without it there is nothing on screen to aim a press at and the channel can only be grabbed by luck.
             let grip_w = look.edge_grab.max(3.0).round();
             let grip_h = (r.h * 0.10).max(6.0 * look.scale).round();
             list.fill_rect(
@@ -4801,8 +4263,7 @@ impl App {
                 if strong { look.accent } else { line },
             );
             if ch.pinned {
-                // A second mark below the grip, so a channel the operator is
-                // holding is distinguishable from one the allocator opened.
+                // A second mark below the grip, so a channel the operator is holding is distinguishable from one the allocator opened.
                 list.fill_rect(
                     Rect::new(
                         (cx - grip_w * 0.5).round(),
@@ -4832,7 +4293,12 @@ impl App {
             }
 
             if labels {
-                let caption = format!("{:.0}", ch.hz);
+                // The speed is stated once the detector has accepted an element; before that it is the configured value.
+                let caption = if ch.elements > 0 && ch.wpm > 0.0 {
+                    format!("{:.0} {:.0}w", ch.hz, ch.wpm)
+                } else {
+                    format!("{:.0}", ch.hz)
+                };
                 fonts.draw_text(
                     list,
                     (cx + 3.0 * look.scale).round(),
@@ -4858,9 +4324,7 @@ impl App {
         if r.is_empty() || !matches!(mode, Mode::Rtty | Mode::Navtex) {
             return;
         }
-        // Existence rather than magnitude, for the reason the keying markers
-        // give: a pair below the tuning point has a negative mark tone and is
-        // not an absent one.
+        // Existence rather than magnitude, for the reason the keying markers give: a pair below the tuning point has a negative mark tone and is not an absent one.
         if !est.tone_valid || est.shift_hz <= 0.0 {
             return;
         }
@@ -4878,13 +4342,7 @@ impl App {
     }
 
     /// Marks the band the headphone monitor is passing.
-    ///
-    /// A bar above the display with a bracket at each end rather than a filled
-    /// band. The decoder already owns the filled band, and the whole value of
-    /// showing this one is that a mismatch between the two is obvious: two bands
-    /// of the same shape in two colours would have to be told apart by hue
-    /// alone, which fails at a glance and fails entirely for an operator whose
-    /// colour vision differs.
+    /// A bar above the display with a bracket at each end rather than a filled band. The decoder already owns the filled band, and the whole value of showing this one is that a mismatch between the two is obvious: two bands of the same shape in two colours would have to be told apart by hue alone, which fails at a glance and fails entirely for an operator whose colour vision differs.
     fn draw_listen_band(
         list: &mut DrawList,
         r: Rect,
@@ -4916,22 +4374,14 @@ impl App {
             Rect::from_min_max(x0.round(), top, x1.round(), top + thickness),
             look.monitor,
         );
-        // The end brackets reach down into the trace so the edges stay locatable
-        // when the bar itself is short.
+        // The end brackets reach down into the trace so the edges stay locatable when the bar itself is short.
         list.vline(x0.round(), top, top + drop, thickness, look.monitor);
         list.vline(x1.round(), top, top + drop, thickness, look.monitor);
     }
 
     /// Marks the band the receiver filter passes and the point it is tuned to.
-    ///
-    /// The band uses the same shape the keying channels use, and deliberately
-    /// so: a filter edge that can be grabbed has to look grabbable. The two
-    /// never appear together, because the decoders are not fed in the receiver
-    /// mode.
-    ///
-    /// The tuning point is marked separately, because for a sideband mode it is
-    /// not the middle of the band: it is the suppressed carrier, which is the
-    /// frequency that goes in a log.
+    /// The band uses the same shape the keying channels use, and deliberately so: a filter edge that can be grabbed has to look grabbable. The two never appear together, because the decoders are not fed in the receiver mode.
+    /// The tuning point is marked separately, because for a sideband mode it is not the middle of the band: it is the suppressed carrier, which is the frequency that goes in a log.
     fn draw_receiver_band(
         list: &mut DrawList,
         r: Rect,
@@ -4978,9 +4428,7 @@ impl App {
         if let Some(hz) = vfo_hz {
             let x = to_x(hz).round();
             list.vline(x, r.y, r.bottom(), thickness, look.accent.with_alpha(0.85));
-            // A short flag at the top separates the tuning point from the band
-            // edges without a second colour, which is what keeps the picture
-            // readable for an operator whose colour vision differs.
+            // A short flag at the top separates the tuning point from the band edges without a second colour, which is what keeps the picture readable for an operator whose colour vision differs.
             let flag = (r.h * 0.12).max(5.0 * look.scale).round();
             list.fill_rect(
                 Rect::new(x, r.y, (look.edge_grab * 0.6).max(2.0).round(), flag),
@@ -4990,9 +4438,7 @@ impl App {
     }
 
     /// Marks known frequencies.
-    ///
-    /// A full height line rather than a band, because a station list states a
-    /// frequency and not a width, and drawing a width would be inventing one.
+    /// A full height line rather than a band, because a station list states a frequency and not a width, and drawing a width would be inventing one.
     #[allow(clippy::too_many_arguments)]
     fn draw_stations(
         list: &mut DrawList,
@@ -5008,9 +4454,7 @@ impl App {
             return;
         }
         let thickness = (1.0 * look.scale).max(1.0);
-        // Labels are stacked when two markers are close, so neither is buried
-        // under the other. Three rows is enough for any list an operator keeps
-        // by hand and bounds the clutter when it is not.
+        // Labels are stacked when two markers are close, so neither is buried under the other. Three rows is enough for any list an operator keeps by hand and bounds the clutter when it is not.
         let row_h = look.label_px + 2.0 * look.scale;
         let mut occupied: [f32; 3] = [f32::MIN; 3];
 
@@ -5053,13 +4497,7 @@ impl App {
     }
 
     /// Decode panel.
-    ///
-    /// Lines are laid out from the bottom upwards so the newest traffic is
-    /// always visible and there is no scroll position to maintain. The lines
-    /// still being assembled sit on the bottom rows, one per channel, prefixed
-    /// with a dotted stamp instead of a time because they do not have a final
-    /// one yet. Every line carries the frequency it came from, which is the only
-    /// thing that separates two stations in a shared column of text.
+    /// Lines are laid out from the bottom upwards so the newest traffic is always visible and there is no scroll position to maintain. The lines still being assembled sit on the bottom rows, one per channel, prefixed with a dotted stamp instead of a time because they do not have a final one yet. Every line carries the frequency it came from, which is the only thing that separates two stations in a shared column of text.
     #[allow(clippy::too_many_arguments)]
     fn draw_decode(
         list: &mut DrawList,
@@ -5084,18 +4522,12 @@ impl App {
         let x = (r.x + gap).round();
         let mut baseline = r.bottom() - gap - metrics.descent;
 
-        // Both sides of the comparison are folded to one case, so a call sign
-        // typed either way finds the traffic. The needle is folded once rather
-        // than per line, which for a buffer of a few thousand is the difference
-        // between one allocation and a few thousand.
+        // Both sides of the comparison are folded to one case, so a call sign typed either way finds the traffic. The needle is folded once rather than per line, which for a buffer of a few thousand is the difference between one allocation and a few thousand.
         let needle = view.filter.trim().to_ascii_uppercase();
         let admits =
             |text: &str| -> bool { needle.is_empty() || text.to_ascii_uppercase().contains(&needle) };
 
-        // Lines still being assembled sit at the bottom, and only while the view
-        // is at the newest line. A view scrolled back is a view of the past, and
-        // live text arriving underneath it would move the very lines the
-        // operator is reading.
+        // Lines still being assembled sit at the bottom, and only while the view is at the newest line. A view scrolled back is a view of the past, and live text arriving underneath it would move the very lines the operator is reading.
         if view.scroll == 0 {
             let mut pending: Vec<&crate::decode::log::PendingLine> = log
                 .pending()
@@ -5138,12 +4570,8 @@ impl App {
             }
         }
 
-        // Walking the buffer backwards means only the visible lines are
-        // formatted, which matters when it holds a few thousand of them.
-        //
-        // The scroll position counts admitted lines rather than stored ones. On
-        // the other arrangement a filter would make the wheel appear to jump,
-        // because most of what it stepped over would be lines the filter hides.
+        // Walking the buffer backwards means only the visible lines are formatted, which matters when it holds a few thousand of them.
+        // The scroll position counts admitted lines rather than stored ones. On the other arrangement a filter would make the wheel appear to jump, because most of what it stepped over would be lines the filter hides.
         let mut skipped = 0usize;
         for line in log.lines().rev() {
             if !admits(&line.text) {
@@ -5188,16 +4616,8 @@ impl App {
     }
 
     /// Draws one line of decoded text, marking the call signs in it.
-    ///
-    /// The marking is what makes a wall of text scannable. An operator reads a
-    /// decode panel looking for one kind of token, and a colour that names that
-    /// token turns the reading into a glance.
-    ///
-    /// Extraction runs per visible line per frame rather than being cached with
-    /// the line. A cache would have to be invalidated when the length setting
-    /// moves, and the scan is a state machine over ninety characters: for the
-    /// thirty lines a panel holds that is a few thousand character tests, which
-    /// is below the cost of formatting the time stamp beside them.
+    /// The marking is what makes a wall of text scannable. An operator reads a decode panel looking for one kind of token, and a colour that names that token turns the reading into a glance.
+    /// Extraction runs per visible line per frame rather than being cached with the line. A cache would have to be invalidated when the length setting moves, and the scan is a state machine over ninety characters: for the thirty lines a panel holds that is a few thousand character tests, which is below the cost of formatting the time stamp beside them.
     #[allow(clippy::too_many_arguments)]
     fn draw_decode_runs(
         list: &mut DrawList,
@@ -5221,9 +4641,7 @@ impl App {
             return;
         }
 
-        // The pen is carried rather than recomputed per run. The face is
-        // monospaced, so the two agree, and carrying it keeps them agreeing if a
-        // proportional face is ever used here.
+        // The pen is carried rather than recomputed per run. The face is monospaced, so the two agree, and carrying it keeps them agreeing if a proportional face is ever used here.
         let mut pen = x;
         let mut at = 0usize;
         for item in &found {
@@ -5255,16 +4673,8 @@ impl App {
     }
 
     /// Signal strength meter.
-    ///
-    /// Three rows inside one well: tick marks, the bar, and the scale values.
-    /// Splitting them is what lets a value be read off the bar without a second
-    /// look at a number, which is the whole point of a meter over a readout.
-    ///
-    /// The bar is solid by default and segmented on request. A solid bar
-    /// resolves a change smaller than one block, which is what an operator
-    /// adjusting an attenuator is watching for; a segmented one reads as an
-    /// instrument at a distance where a solid one reads as a progress bar. The
-    /// trade is real and the setting states which side of it the operator is on.
+    /// Three rows inside one well: tick marks, the bar, and the scale values. Splitting them is what lets a value be read off the bar without a second look at a number, which is the whole point of a meter over a readout.
+    /// The bar is solid by default and segmented on request. A solid bar resolves a change smaller than one block, which is what an operator adjusting an attenuator is watching for; a segmented one reads as an instrument at a distance where a solid one reads as a progress bar. The trade is real and the setting states which side of it the operator is on.
     fn draw_meter(
         list: &mut DrawList,
         fonts: &mut FontSystem,
@@ -5287,16 +4697,11 @@ impl App {
             return;
         }
 
-        // The tick positions match the fraction mapping in the meter itself:
-        // nine units below S9 take three fifths of the width and the sixty
-        // decibels above it take the rest, which is the layout of a printed
-        // receiver scale.
+        // The tick positions match the fraction mapping in the meter itself: nine units below S9 take three fifths of the width and the sixty decibels above it take the rest, which is the layout of a printed receiver scale.
         const MARKS: [f32; 8] = [0.0, 0.15, 0.30, 0.45, 0.60, 0.733, 0.866, 1.0];
         const LABELS: [&str; 8] = ["1", "3", "5", "7", "9", "+20", "+40", "+60"];
 
-        // The labels name S units, so they are only meaningful on that scale. On
-        // a decibel scale the marks stay as an evenly divided reference and the
-        // numbers would be wrong, so they are dropped.
+        // The labels name S units, so they are only meaningful on that scale. On a decibel scale the marks stay as an evenly divided reference and the numbers would be wrong, so they are dropped.
         let s_units = cfg.scale == MeterScale::SUnits;
         let want_labels = look.scale_labels && s_units;
 
@@ -5310,8 +4715,7 @@ impl App {
 
         for (i, &t) in MARKS.iter().enumerate() {
             let x = (inner.x + inner.w * t).round();
-            // S9 and the top of the scale are the two positions an operator
-            // reads against, so they are marked taller.
+            // S9 and the top of the scale are the two positions an operator reads against, so they are marked taller.
             let tall = i == 4 || i == 7;
             let height = if tall { scale_h } else { scale_h * 0.6 };
             let color = if tall { look.dim } else { look.faint };
@@ -5350,8 +4754,7 @@ impl App {
 
         if want_labels {
             let baseline = (inner.bottom() - look.label_px * 0.2).round();
-            // The reading is the more precise statement, so a scale value that
-            // would collide with it is dropped rather than overprinted.
+            // The reading is the more precise statement, so a scale value that would collide with it is dropped rather than overprinted.
             let reading = if cfg.show_numeric { meter.text(cfg) } else { String::new() };
             let reading_w = if reading.is_empty() {
                 0.0
@@ -5363,8 +4766,7 @@ impl App {
             for (i, &t) in MARKS.iter().enumerate() {
                 let caption = LABELS[i];
                 let w = fonts.measure(caption, FontId::Mono, look.label_px);
-                // Centred on the tick, then pulled inside the well so the first
-                // and the last stay whole.
+                // Centred on the tick, then pulled inside the well so the first and the last stay whole.
                 let mut x = inner.x + inner.w * t - w * 0.5;
                 x = x.clamp(inner.x, inner.right() - w);
                 if !reading.is_empty() && x + w > reading_x - 4.0 * look.scale {
@@ -5393,8 +4795,7 @@ impl App {
                 );
             }
         } else if cfg.show_numeric {
-            // No label row, so the reading goes at the right end of the tick
-            // row, where the scale has nothing of its own.
+            // No label row, so the reading goes at the right end of the tick row, where the scale has nothing of its own.
             let caption = meter.text(cfg);
             let w = fonts.measure(&caption, FontId::Mono, look.ui_px);
             fonts.draw_text(
@@ -5412,16 +4813,8 @@ impl App {
     }
 
     /// Scrub bar of the replay.
-    ///
-    /// The level of every block, drawn as a column. The levels come from the
-    /// block markers rather than from the audio, so the whole timeline of an
-    /// hour long recording is a quarter of a megabyte of markers and no samples
-    /// are read at all: a scrub bar that had to decode would take seconds to
-    /// appear and would touch the disk on every redraw.
-    ///
-    /// What it shows is where the traffic is. An operator returning to a
-    /// recording is looking for the parts that carry something, and a flat bar
-    /// with a position marker would leave them scrubbing at random.
+    /// The level of every block, drawn as a column. The levels come from the block markers rather than from the audio, so the whole timeline of an hour long recording is a quarter of a megabyte of markers and no samples are read at all: a scrub bar that had to decode would take seconds to appear and would touch the disk on every redraw.
+    /// What it shows is where the traffic is. An operator returning to a recording is looking for the parts that carry something, and a flat bar with a position marker would leave them scrubbing at random.
     fn draw_timeline(
         list: &mut DrawList,
         r: Rect,
@@ -5441,8 +4834,7 @@ impl App {
             return;
         }
 
-        // The range is the display range, so a level here means the same thing
-        // it means on the spectrum and the two can be compared directly.
+        // The range is the display range, so a level here means the same thing it means on the spectrum and the two can be compared directly.
         let floor = -120.0f32;
         let span = 120.0f32;
         let columns = (r.w as usize).clamp(2, 4096);
@@ -5451,9 +4843,7 @@ impl App {
             let a = c * total / columns;
             let b = ((c + 1) * total / columns).max(a + 1).min(total);
 
-            // The strongest block of the column rather than the mean. A short
-            // transmission inside a quiet minute is exactly what the bar exists
-            // to reveal, and an average would bury it.
+            // The strongest block of the column rather than the mean. A short transmission inside a quiet minute is exactly what the bar exists to reveal, and an average would bury it.
             let mut peak = f32::MIN;
             let mut broken = false;
             for index in a..b {
@@ -5477,8 +4867,7 @@ impl App {
                 );
             }
 
-            // A boundary between two segments that do not continue each other.
-            // Without it a jump of an hour reads as a moment of silence.
+            // A boundary between two segments that do not continue each other. Without it a jump of an hour reads as a moment of silence.
             if broken {
                 list.vline(x, r.y, r.bottom(), (1.0 * look.scale).max(1.0), look.station);
             }
@@ -5487,8 +4876,7 @@ impl App {
         if let Some(s) = status {
             let x = (r.x + r.w * s.fraction().clamp(0.0, 1.0)).round();
             list.vline(x, r.y, r.bottom(), (2.0 * look.scale).max(2.0), look.text);
-            // A flag at the top, so the position stays locatable where the bar
-            // itself is tall and bright.
+            // A flag at the top, so the position stays locatable where the bar itself is tall and bright.
             let flag = (r.h * 0.3).max(4.0 * look.scale).round();
             list.fill_rect(
                 Rect::new(x, r.y, (3.0 * look.scale).max(2.0).round(), flag),
@@ -5501,31 +4889,15 @@ impl App {
     }
 
     /// Frequency readout over the display.
-    ///
-    /// Drawn in the top layer because the layout model has no absolute
-    /// positioning, and a readout declared as a sibling would take real space
-    /// away from the spectrum it belongs to. It sits at the right edge, opposite
-    /// the level scale, so neither obscures the other.
-    ///
-    /// Leading zeros are dimmed rather than hidden. Hiding them would move every
-    /// character sideways whenever the value crossed a decade, and a target that
-    /// shifts under the pointer between one click and the next cannot be aimed
-    /// at.
-    ///
-    /// Four lines, because four facts are read at different rates. The frequency
-    /// changes constantly and is large. The mode changes a few times an hour and
-    /// sits beside it as a tag. The signal strength changes continuously and is
-    /// read at a glance, so it is a bar and not only a number: a bar is compared
-    /// against its own previous position without being read at all. The passband
-    /// and the chain state change when the operator changes them.
+    /// Drawn in the top layer because the layout model has no absolute positioning, and a readout declared as a sibling would take real space away from the spectrum it belongs to. It sits at the right edge, opposite the level scale, so neither obscures the other.
+    /// Leading zeros are dimmed rather than hidden. Hiding them would move every character sideways whenever the value crossed a decade, and a target that shifts under the pointer between one click and the next cannot be aimed at.
+    /// Four lines, because four facts are read at different rates. The frequency changes constantly and is large. The mode changes a few times an hour and sits beside it as a tag. The signal strength changes continuously and is read at a glance, so it is a bar and not only a number: a bar is compared against its own previous position without being read at all. The passband and the chain state change when the operator changes them.
     fn draw_readout(&mut self, mono_px: f32) {
         if !self.settings.rig.show_readout {
             self.readout_rect = Rect::default();
             return;
         }
-        // The frequency at the reference point rather than the raw dial. The
-        // grid is drawn through the same mapping, so a correction that moves one
-        // moves the other.
+        // The frequency at the reference point rather than the raw dial. The grid is drawn through the same mapping, so a correction that moves one moves the other.
         let axis = self.axis();
         let hz = match self.readout_hz() {
             Some(v) => v,
@@ -5556,15 +4928,12 @@ impl App {
         let lowest = if self.settings.rig.readout_fine { 0 } else { 1 };
         let readout = Readout::new(hz, lowest);
 
-        // Monospaced, so one measurement describes every character and the hit
-        // test is an index rather than a search.
+        // Monospaced, so one measurement describes every character and the hit test is an index rather than a search.
         let char_w = self.fonts.measure("0", FontId::Mono, px);
         let digits_w = char_w * readout.len() as f32;
         let metrics = self.fonts.metrics(FontId::Mono, px);
 
-        // The mode is the tag beside the frequency rather than a line of its
-        // own: it qualifies the number, and a reading of the two together is
-        // what an operator actually takes.
+        // The mode is the tag beside the frequency rather than a line of its own: it qualifies the number, and a reading of the two together is what an operator actually takes.
         let tag = if self.rig_mode.is_empty() {
             String::new()
         } else {
@@ -5576,8 +4945,7 @@ impl App {
             self.fonts.measure(&tag, FontId::Ui, tag_px) + gap
         };
 
-        // Signal strength. Read from the same meter the panel draws, so the two
-        // cannot disagree about the reading or about the scale it is on.
+        // Signal strength. Read from the same meter the panel draws, so the two cannot disagree about the reading or about the scale it is on.
         let meter_text = self.dsp.meter.text(&self.settings.meter);
         let meter_level = self
             .dsp
@@ -5596,10 +4964,7 @@ impl App {
         let sub_h = self.fonts.line_height(FontId::Mono, sub_px);
         let meter_h = sub_h.max(bar_h + (2.0 * scale).round());
 
-        // Passband, on the air when the mapping allows it and in audio when it
-        // does not. The receiver filter in the receiver mode, the keying
-        // detector otherwise: in each case the band that decides what is being
-        // worked on.
+        // Passband, on the air when the mapping allows it and in audio when it does not. The receiver filter in the receiver mode, the keying detector otherwise: in each case the band that decides what is being worked on.
         let (band_lo, band_hi) = if self.settings.sdr_mode() {
             (
                 self.settings.receiver.filter_low_hz,
@@ -5621,19 +4986,9 @@ impl App {
         };
 
         // Last line: what stands between the number above and the transceiver.
-        //
-        // In the receiver mode the offset the software oscillator is holding,
-        // whenever it is holding one. That is the one figure that explains a
-        // readout disagreeing with the front panel of the transceiver: without
-        // it the two simply differ, and an operator has no way to tell a
-        // deliberate offset from a correction that is wrong.
-        //
-        // The gain of the loop follows it, which says whether the input level is
-        // sensible. Otherwise the step a wheel outside a digit moves, which is
-        // what the readout itself responds to.
-        //
-        // Read before the status is borrowed, because the predicate takes the
-        // whole structure and the status lives inside it.
+        // In the receiver mode the offset the software oscillator is holding, whenever it is holding one. That is the one figure that explains a readout disagreeing with the front panel of the transceiver: without it the two simply differ, and an operator has no way to tell a deliberate offset from a correction that is wrong.
+        // The gain of the loop follows it, which says whether the input level is sensible. Otherwise the step a wheel outside a digit moves, which is what the readout itself responds to.
+        // Read before the status is borrowed, because the predicate takes the whole structure and the status lives inside it.
         let offset_hz = if self.local_tuning() {
             self.settings.receiver.tune_hz
         } else {
@@ -5651,8 +5006,7 @@ impl App {
             } else {
                 String::new()
             };
-            // A hertz is the resolution of the finest readout, so anything below
-            // it is a rounding remainder rather than an offset.
+            // A hertz is the resolution of the finest readout, so anything below it is a rounding remainder rather than an offset.
             if offset_hz.abs() >= 1.0 && gain.is_empty() {
                 format!("{:+.0} Hz from the dial", offset_hz)
             } else if offset_hz.abs() >= 1.0 {
@@ -5697,9 +5051,7 @@ impl App {
                 fonts.draw_text(draw_list, block_x, baseline, &tag, FontId::Ui, tag_px, dim);
             }
 
-            // One character at a time, so the dim leading zeros and the live
-            // digits can carry different colours without two passes over the
-            // string and without the two disagreeing about where a glyph sits.
+            // One character at a time, so the dim leading zeros and the live digits can carry different colours without two passes over the string and without the two disagreeing about where a glyph sits.
             let digits_x = (block_x + tag_w).round();
             let mut buffer = [0u8; 4];
             for index in 0..readout.len() {
@@ -5773,10 +5125,7 @@ impl App {
             }
         }
 
-        // Only the digits are a target. The tag, the meter and the two lines
-        // underneath carry no decade, and a press on one of them must fall
-        // through rather than be rounded onto whichever digit happens to be
-        // nearest.
+        // Only the digits are a target. The tag, the meter and the two lines underneath carry no decade, and a press on one of them must fall through rather than be rounded onto whichever digit happens to be nearest.
         self.readout_rect = Rect::new(
             (block_x + tag_w).round(),
             block_y,
@@ -5787,16 +5136,8 @@ impl App {
     }
 
     /// Moves the receiver filter under a drag.
-    ///
-    /// The edges are relative to the tuning point, so the pointer frequency is
-    /// converted before anything is decided. On a real input the tuning point
-    /// is nought and the two coincide, which is correct: there the edges are
-    /// absolute audio.
-    ///
-    /// What the gesture grabbed is decided once, at the press. A band that
-    /// narrows under the pointer would otherwise change which edge is nearest
-    /// and the drag would jump across; a band being moved would swap into an
-    /// edge drag the moment the pointer crossed the centre.
+    /// The edges are relative to the tuning point, so the pointer frequency is converted before anything is decided. On a real input the tuning point is nought and the two coincide, which is correct: there the edges are absolute audio.
+    /// What the gesture grabbed is decided once, at the press. A band that narrows under the pointer would otherwise change which edge is nearest and the drag would jump across; a band being moved would swap into an edge drag the moment the pointer crossed the centre.
     fn apply_filter_drag(&mut self, hz: f32, started: bool, whole_band: bool) {
         let (floor, ceiling) = self.filter_bounds();
         let relative = hz - self.settings.receiver.tune_hz;
@@ -5840,9 +5181,7 @@ impl App {
     }
 
     fn shutdown(&mut self) {
-        // The band being worked is recorded here as well as on a change, so a
-        // session that ended without one is still where the operator left it
-        // when the next one starts.
+        // The band being worked is recorded here as well as on a change, so a session that ended without one is still where the operator left it when the next one starts.
         if let (Some(band), Some(hz)) = (self.last_band, self.last_band_hz) {
             self.settings
                 .bands
@@ -5879,9 +5218,7 @@ impl App {
 }
 
 /// Language codes the catalogue directory offers, reference wording first.
-///
-/// Scanned once at startup rather than per frame: the list changes only when a
-/// file is added, which is not something that happens while the receiver runs.
+/// Scanned once at startup rather than per frame: the list changes only when a file is added, which is not something that happens while the receiver runs.
 fn scan_languages(directory: &std::path::Path) -> Vec<String> {
     let mut list = vec![crate::i18n::DEFAULT_LANGUAGE.to_string()];
     let entries = match std::fs::read_dir(directory) {
@@ -5907,9 +5244,7 @@ fn scan_languages(directory: &std::path::Path) -> Vec<String> {
 }
 
 /// Fingerprint of everything that forces the call sign book to be reread.
-///
-/// The switches that only gate behaviour are absent: turning resolution off must
-/// not discard a database that is about to be turned back on.
+/// The switches that only gate behaviour are absent: turning resolution off must not discard a database that is about to be turned back on.
 fn callsign_signature(settings: &crate::config::settings::CallsignSettings) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut mix = |bytes: &[u8]| {
@@ -5929,10 +5264,7 @@ fn callsign_signature(settings: &crate::config::settings::CallsignSettings) -> u
 }
 
 /// Detector that corresponds to a transceiver mode.
-///
-/// The data modes map onto their own detectors rather than onto plain sideband,
-/// because they differ in the filter preset and in what the decoders expect,
-/// even though the demodulation is identical.
+/// The data modes map onto their own detectors rather than onto plain sideband, because they differ in the filter preset and in what the decoders expect, even though the demodulation is identical.
 fn detector_of(mode: detent::Mode) -> Detector {
     match mode {
         detent::Mode::CwUpper | detent::Mode::CwLower => Detector::Cw,
@@ -5946,10 +5278,7 @@ fn detector_of(mode: detent::Mode) -> Detector {
 }
 
 /// Transceiver mode as a marker code.
-///
-/// A number rather than the enumeration itself, so the recording format does not
-/// depend on the control library. Nought means unknown, which is what a
-/// description that cannot read the mode produces.
+/// A number rather than the enumeration itself, so the recording format does not depend on the control library. Nought means unknown, which is what a description that cannot read the mode produces.
 fn mode_code(mode: detent::Mode) -> u8 {
     match mode {
         detent::Mode::CwUpper => 1,
@@ -5971,16 +5300,10 @@ fn sideband_code(sideband: crate::rig::Sideband) -> u8 {
 }
 
 /// Transceiver mode that corresponds to a detector.
-///
-/// Synchronous detection has no counterpart: it is a way of receiving amplitude
-/// modulation rather than a mode a transmitter can be put into, so it maps onto
-/// the mode it is receiving.
+/// Synchronous detection has no counterpart: it is a way of receiving amplitude modulation rather than a mode a transmitter can be put into, so it maps onto the mode it is receiving.
 fn rig_mode_of(detector: Detector) -> Option<detent::Mode> {
     Some(match detector {
-        // The description binds the upper sideband entry to the reversed mode,
-        // so the normal one is the lower sideband entry. Driving the reversed
-        // mode places the audio above the dial, which leaves the part of the
-        // band below it outside the captured span altogether.
+        // The description binds the upper sideband entry to the reversed mode, so the normal one is the lower sideband entry. Driving the reversed mode places the audio above the dial, which leaves the part of the band below it outside the captured span altogether.
         Detector::Cw => detent::Mode::CwLower,
         Detector::Usb => detent::Mode::SsbUpper,
         Detector::Lsb => detent::Mode::SsbLower,

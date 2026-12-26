@@ -1,8 +1,5 @@
 //! Instance creation, layer and extension selection, debug messenger.
-//!
-//! Owns the loader and the instance level dispatch table. Everything that takes
-//! an instance or a physical device is reached through `fns`; the handle is
-//! carried beside it because the raw calls need both.
+//! Owns the loader and the instance level dispatch table. Everything that takes an instance or a physical device is reached through `fns`; the handle is carried beside it because the raw calls need both.
 
 use std::ffi::{c_char, c_void};
 
@@ -10,8 +7,7 @@ use crate::core::{Error, Result};
 use crate::render::vk::*;
 
 pub struct Instance {
-    /// Kept alive for the whole session: the loader library must not be
-    /// unloaded while a driver holds thread local state behind it.
+    /// Kept alive for the whole session: the loader library must not be unloaded while a driver holds thread local state behind it.
     pub entry: Entry,
     pub handle: VkInstance,
     pub fns: InstanceFns,
@@ -23,10 +19,7 @@ impl Instance {
     pub fn new(validation: bool) -> Result<Instance> {
         let entry = Entry::load()?;
 
-        // Version 1.1 is requested when the loader can report one. The renderer
-        // needs nothing beyond 1.0, but the validation layer covers 1.1 better
-        // and the maintenance revisions correct specification defects that a
-        // 1.0 only driver still exhibits.
+        // Version 1.1 is requested when the loader can report one. The renderer needs nothing beyond 1.0, but the validation layer covers 1.1 better and the maintenance revisions correct specification defects that a 1.0 only driver still exhibits.
         let available = match entry.enumerate_instance_version {
             Some(query) => {
                 let mut value = make_api_version(0, 1, 0, 0);
@@ -84,9 +77,7 @@ impl Instance {
             );
         }
 
-        // The layer ships with the software development kit and is absent on an
-        // end user machine, so its absence is reported and ignored rather than
-        // treated as a configuration error.
+        // The layer ships with the software development kit and is absent on an end user machine, so its absence is reported and ignored rather than treated as a configuration error.
         let mut layer_ptrs: Vec<*const c_char> = Vec::new();
         if validation {
             let layers = enumerate(|count, data| unsafe {
@@ -164,9 +155,7 @@ impl Instance {
             None => return Ok(()),
         };
 
-        // Verbose is deliberately excluded. It reports every object creation,
-        // which at the rate this renderer creates glyph atlas uploads would
-        // dominate the log and hide the messages worth reading.
+        // Verbose is deliberately excluded. It reports every object creation, which at the rate this renderer creates glyph atlas uploads would dominate the log and hide the messages worth reading.
         let info = VkDebugUtilsMessengerCreateInfoEXT {
             messageSeverity: VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT
                 | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT
@@ -203,10 +192,7 @@ impl Instance {
 }
 
 /// Validation and driver messages.
-///
-/// Returning false lets the offending call proceed. Aborting it instead is only
-/// useful while hunting one specific defect, and as a permanent setting it turns
-/// a warning about a harmless usage into a crash.
+/// Returning false lets the offending call proceed. Aborting it instead is only useful while hunting one specific defect, and as a permanent setting it turns a warning about a harmless usage into a crash.
 unsafe extern "system" fn debug_callback(
     severity: VkDebugUtilsMessageSeverityFlagsEXT,
     kind: VkDebugUtilsMessageTypeFlagsEXT,

@@ -1,9 +1,5 @@
 //! Physical device selection, logical device, queues and memory helpers.
-//!
-//! Only the two properties the selection consults are retained from the device
-//! properties structure: the application requests no feature and depends on no
-//! limit, so keeping the rest would be keeping a hundred and thirty fields
-//! nothing reads.
+//! Only the two properties the selection consults are retained from the device properties structure: the application requests no feature and depends on no limit, so keeping the rest would be keeping a hundred and thirty fields nothing reads.
 
 use std::ffi::c_char;
 
@@ -26,9 +22,7 @@ pub struct Device {
     pub device_type: VkPhysicalDeviceType,
     /// Nanoseconds one timestamp tick represents, nought when unsupported.
     pub timestamp_period_ns: f32,
-    /// Meaningful bits in a timestamp result. Nought means the graphics queue
-    /// cannot write one at all, which is permitted and does occur on a queue
-    /// dedicated to transfer.
+    /// Meaningful bits in a timestamp result. Nought means the graphics queue cannot write one at all, which is permitted and does occur on a queue dedicated to transfer.
     pub timestamp_valid_bits: u32,
     pub name: String,
     /// Short lived command buffers for uploads and layout transitions.
@@ -68,8 +62,7 @@ impl Device {
             }
             let name = name_from_array(&props.deviceName);
 
-            // Presenting is mandatory. A compute only device is of no use to a
-            // renderer whose only output is a window.
+            // Presenting is mandatory. A compute only device is of no use to a renderer whose only output is a window.
             let extensions = match enumerate(|count, data| unsafe {
                 (instance.fns.enumerate_device_extension_properties)(
                     physical,
@@ -91,9 +84,7 @@ impl Device {
 
             let families = queue_families(instance, physical);
 
-            // A family that does both removes the ownership transfer and the
-            // concurrent sharing mode, so it is preferred over a pair even when
-            // the pair is otherwise equivalent.
+            // A family that does both removes the ownership transfer and the concurrent sharing mode, so it is preferred over a pair even when the pair is otherwise equivalent.
             let mut graphics = None;
             let mut present = None;
             let mut combined = None;
@@ -132,9 +123,7 @@ impl Device {
             if graphics == present {
                 score += 50;
             }
-            // An operator choice outweighs every heuristic, and an index
-            // outweighs a name because it identifies one device rather than a
-            // family of them.
+            // An operator choice outweighs every heuristic, and an index outweighs a name because it identifies one device rather than a family of them.
             if cfg.device_index >= 0 && cfg.device_index as usize == index {
                 score += 100_000;
             }
@@ -158,9 +147,7 @@ impl Device {
                 );
             }
 
-            // Read from the family that will carry the work rather than from the
-            // first family that reports any: a queue may support graphics and
-            // still report no timestamp bits.
+            // Read from the family that will carry the work rather than from the first family that reports any: a queue may support graphics and still report no timestamp bits.
             let timestamp_valid_bits = families
                 .get(graphics as usize)
                 .map(|f| f.timestampValidBits)
@@ -206,9 +193,7 @@ impl Device {
             pQueueCreateInfos: queue_infos.as_ptr(),
             enabledExtensionCount: device_extensions.len() as u32,
             ppEnabledExtensionNames: device_extensions.as_ptr(),
-            // Null rather than a zeroed feature structure. The two are
-            // equivalent to the driver, and the structure holds fifty five
-            // booleans whose only correct value here is false.
+            // Null rather than a zeroed feature structure. The two are equivalent to the driver, and the structure holds fifty five booleans whose only correct value here is false.
             pEnabledFeatures: std::ptr::null(),
             ..Default::default()
         };
@@ -235,8 +220,7 @@ impl Device {
             (instance.fns.get_physical_device_memory_properties)(best.physical, &mut memory_props);
         }
 
-        // Transient tells the driver the buffers are short lived, which lets it
-        // use a cheaper allocation strategy inside the pool.
+        // Transient tells the driver the buffers are short lived, which lets it use a cheaper allocation strategy inside the pool.
         let pool_info = VkCommandPoolCreateInfo {
             flags: VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
             queueFamilyIndex: best.graphics,
@@ -280,8 +264,7 @@ impl Device {
         })
     }
 
-    /// Picks a memory type that satisfies both the resource bits and the
-    /// requested properties.
+    /// Picks a memory type that satisfies both the resource bits and the requested properties.
     pub fn find_memory_type(
         &self,
         type_bits: u32,
@@ -298,10 +281,7 @@ impl Device {
     }
 
     /// Records and submits a short command buffer, then blocks until it is done.
-    ///
-    /// Used at load time and for immediate texture uploads. The per frame path
-    /// records its copies into the frame command buffer instead, so this never
-    /// appears on the presentation path.
+    /// Used at load time and for immediate texture uploads. The per frame path records its copies into the frame command buffer instead, so this never appears on the presentation path.
     pub fn one_time_submit<F: FnOnce(VkCommandBuffer)>(&self, record: F) -> Result<()> {
         let alloc = VkCommandBufferAllocateInfo {
             commandPool: self.transient_pool,
@@ -328,8 +308,7 @@ impl Device {
         result
     }
 
-    /// Body of the one time submit, split out so the buffer is freed on every
-    /// path including the failing ones.
+    /// Body of the one time submit, split out so the buffer is freed on every path including the failing ones.
     fn record_and_wait<F: FnOnce(VkCommandBuffer)>(
         &self,
         command_buffer: VkCommandBuffer,
@@ -368,22 +347,13 @@ impl Device {
     }
 
     /// True when the graphics queue can write a timestamp that means something.
-    ///
-    /// Both conditions are needed. A queue with no valid bits cannot write one at
-    /// all; a period of nought would make every interval read as instantaneous,
-    /// which is worse than reporting nothing.
+    /// Both conditions are needed. A queue with no valid bits cannot write one at all; a period of nought would make every interval read as instantaneous, which is worse than reporting nothing.
     pub fn supports_timestamps(&self) -> bool {
         self.timestamp_valid_bits > 0 && self.timestamp_period_ns > 0.0
     }
 
     /// Masks a timestamp to the bits the implementation guarantees.
-    ///
-    /// The specification leaves the bits above the reported width undefined, so a
-    /// difference taken without masking would carry whatever the driver left
-    /// there. Modular subtraction inside the masked width then gives the correct
-    /// interval even across a wrap, provided the interval is shorter than the
-    /// counter period, which at nanosecond resolution and thirty six bits is over
-    /// a minute.
+    /// The specification leaves the bits above the reported width undefined, so a difference taken without masking would carry whatever the driver left there. Modular subtraction inside the masked width then gives the correct interval even across a wrap, provided the interval is shorter than the counter period, which at nanosecond resolution and thirty six bits is over a minute.
     pub fn mask_timestamp(&self, value: u64) -> u64 {
         if self.timestamp_valid_bits >= 64 {
             value
@@ -411,9 +381,7 @@ impl Device {
 }
 
 /// Reads the queue family list.
-///
-/// Written out rather than routed through the generic enumeration helper,
-/// because this query returns no result code and the helper is built around one.
+/// Written out rather than routed through the generic enumeration helper, because this query returns no result code and the helper is built around one.
 fn queue_families(instance: &Instance, physical: VkPhysicalDevice) -> Vec<VkQueueFamilyProperties> {
     let mut count: u32 = 0;
     unsafe {

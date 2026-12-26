@@ -1,75 +1,28 @@
 //! Demodulators.
-//!
 //! Each takes the baseband the filter produced and returns one real sample.
-//!
-//! ## What arrives here, and what has to be undone
-//!
-//! The filter mixed down by the tuning point plus the middle of the passband,
-//! so the sample is centred on the middle of the passband and not on the thing
-//! being received. Every detector begins by putting the middle back, which
-//! leaves the signal referenced to the tuning point: the audio a detector
-//! produces is the offset from what the operator tuned to.
-//!
-//! Doing that first, for every mode, is what makes an asymmetric passband
-//! usable. A carrier detector needs the carrier at nought, and with a symmetric
-//! passband the middle is nought so the two coincide by accident; shift the
-//! passband and the carrier sits at the shift, where an envelope detector turns
-//! it into a beat at that frequency. Restoring the middle removes the accident.
-//!
-//! ## Where the sideband is selected
-//!
-//! Not here. The complex bandpass upstream has independent edges and is the only
-//! stage that can tell the two halves of a spectrum apart, so the sideband is
-//! decided by where its passband was placed: above the tuning point for the
-//! upper, below for the lower. Everything after it works on one band that has
-//! already been isolated.
-//!
-//! That is why the two sideband selections share one code path. An earlier
-//! arrangement conjugated the signal for the lower one, which does not select
-//! anything: it mirrors, so a tone one kilohertz above the carrier emerged at
-//! two kilohertz. Taking the real part of a correctly filtered baseband gives
-//! the right mapping for either half without a special case, because a band
-//! below nought unfolds with its offsets ascending, which is what the lower
-//! sideband means.
-//!
-//! On a real input the analytic signal has no negative half, so the lower
-//! sideband preset stays above the tuning point and the two selections coincide.
-//! That is not a limitation being worked around: a transceiver delivering audio
-//! has already chosen the sideband, and no processing downstream can revisit it.
-//!
-//! ## Why synchronous detection is worth its complexity
-//!
-//! An envelope detector on a fading path reproduces the fade, because the
-//! envelope is what fades. A synchronous detector recovers the carrier with a
-//! loop whose bandwidth is a few hertz, and a loop that slow does not follow a
-//! fade: the recovered carrier stays put while the sidebands move around it.
-//! The result is a signal that stays readable through a fade an envelope
-//! detector turns into mush, which is precisely the condition worth having a
-//! second detector for.
+//! Input: the filter mixed down by the tuning point plus the middle of the passband, so the sample is centred on the middle of the passband. Every detector first puts the middle back, which references the signal to the tuning point: the audio produced is the offset from the tuning point.
+//! Asymmetric passband: a carrier detector needs the carrier at nought. With a symmetric passband the middle is nought; with a shifted one the carrier sits at the shift, where an envelope detector would turn it into a beat. Restoring the middle places the carrier at nought in both cases.
+//! Sideband selection: done upstream. The complex bandpass has independent edges and is the only stage that separates the two halves of a spectrum: the passband lies above the tuning point for the upper sideband and below it for the lower. The stages after it work on one isolated band.
+//! Both sideband selections share one code path: the real part of the filtered baseband. A band below nought unfolds with its offsets ascending, which is the lower sideband. Conjugating the signal would mirror it instead of selecting.
+//! Real input: the analytic signal has no negative half, so the lower sideband preset stays above the tuning point and the two selections coincide. A transceiver delivering audio has already chosen the sideband.
+//! Synchronous detection: an envelope detector reproduces a fade, because the envelope is what fades. A synchronous detector recovers the carrier with a loop a few hertz wide, which does not follow a fade, so the signal stays readable through one.
 
 use crate::config::settings::Detector as Kind;
 
 use super::iq::Complex;
 
 /// Loop bandwidth of the synchronous detector, in hertz.
-///
-/// Wide enough to acquire a carrier a few tens of hertz off and to follow the
-/// drift of an ordinary transmitter, narrow enough that it does not follow the
-/// sidebands and turn itself into an envelope detector.
+/// Wide enough to acquire a carrier a few tens of hertz off and to follow the drift of an ordinary transmitter, narrow enough that it does not follow the sidebands and turn itself into an envelope detector.
 const SAM_LOOP_HZ: f32 = 8.0;
 
 /// Corner of the direct current blocker on the amplitude detectors.
-///
-/// An amplitude detector produces a large offset by construction, and an offset
-/// is not audio. Twenty hertz removes it without touching the lowest note a
-/// speech path carries.
+/// An amplitude detector produces a large offset by construction, and an offset is not audio. Twenty hertz removes it without touching the lowest note a speech path carries.
 const DC_CORNER_HZ: f32 = 20.0;
 
 pub struct DetectorBank {
     kind: Kind,
     rate: f32,
-    /// Distance from the tuning point to the middle of the passband, which the
-    /// filter removed and this stage puts back.
+    /// Distance from the tuning point to the middle of the passband, which the filter removed and this stage puts back.
     rel_centre_hz: f32,
 
     /// Mixer that puts it back.
@@ -99,9 +52,7 @@ pub struct DetectorBank {
 impl DetectorBank {
     pub fn new(rate: u32) -> DetectorBank {
         let fs = rate.max(1) as f32;
-        // Critically damped second order loop. The two gains are the standard
-        // pair for a damping factor of one over the square root of two, which is
-        // the fastest settling that does not overshoot into a false lock.
+        // Critically damped second order loop. The two gains are the standard pair for a damping factor of one over the square root of two, which is the fastest settling that does not overshoot into a false lock.
         let w = std::f32::consts::TAU * SAM_LOOP_HZ / fs;
         DetectorBank {
             kind: Kind::Usb,
@@ -119,34 +70,19 @@ impl DetectorBank {
             sam_locked: false,
             sam_error_avg: 0.0,
             previous: Complex::new(1.0, 0.0),
-            // A phase step of pi corresponds to the Nyquist frequency, so
-            // dividing by pi puts full deviation at unity.
+            // A phase step of pi corresponds to the Nyquist frequency, so dividing by pi puts full deviation at unity.
             fm_scale: 1.0 / std::f32::consts::PI,
         }
     }
 
     /// Sets the demodulator and the offset the filter removed.
-    ///
-    /// The offset is the distance from the tuning point to the middle of the
-    /// passband, not the mixer frequency of the filter. The difference between
-    /// the two is the tuning point itself, and leaving it out is what makes the
-    /// audio a statement about the tuning rather than about the digitizer.
-    ///
-    /// A keyed mode on a complex input adds the beat oscillator to it, because
-    /// its passband is symmetric about the tuning point and a signal sitting
-    /// there would otherwise emerge at nought hertz. That is legitimate here
-    /// and nowhere else: keying takes the real part, so a frequency shift of
-    /// the whole band is exactly a beat oscillator, whereas an amplitude or a
-    /// frequency detector needs its carrier at nought and would beat against
-    /// the same shift.
-    ///
-    /// The value may be negative, which is the ordinary case for a lower
-    /// sideband passband. Nothing here treats that specially.
+    /// Offset: the distance from the tuning point to the middle of the passband, not the mixer frequency of the filter. The two differ by the tuning point, which stays removed, so the audio is the offset from the tuning point.
+    /// Keyed mode on a complex input: the caller adds the beat oscillator, because the passband is symmetric about the tuning point and a signal there would emerge at nought hertz. Valid for keying only: it takes the real part, so a shift of the whole band is a beat oscillator. An amplitude or frequency detector needs its carrier at nought.
+    /// Sign: the value may be negative, as for a lower sideband passband.
     pub fn configure(&mut self, kind: Kind, offset_hz: f32) {
         if kind != self.kind {
             self.kind = kind;
-            // A detector carries state that means nothing to the next one: a
-            // recovered carrier is not a direct current offset.
+            // A detector carries state that means nothing to the next one: a recovered carrier is not a direct current offset.
             self.reset();
         }
         if (offset_hz - self.rel_centre_hz).abs() > 0.5 {
@@ -160,8 +96,7 @@ impl DetectorBank {
         self.sam_locked
     }
 
-    /// Offset the synchronous loop is holding, in hertz. Reads as the tuning
-    /// error against the station.
+    /// Offset the synchronous loop is holding, in hertz. Reads as the tuning error against the station.
     pub fn carrier_offset_hz(&self) -> f32 {
         (self.sam_freq / std::f64::consts::TAU * self.rate as f64) as f32
     }
@@ -181,9 +116,7 @@ impl DetectorBank {
     pub fn sample(&mut self, z: Complex) -> f32 {
         let z = self.restore(z);
         match self.kind {
-            // Every sideband selection is one operation. Which half was kept is
-            // a property of the filter, and the data modes differ from plain
-            // sideband only in the preset width.
+            // Every sideband selection is one operation. Which half was kept is a property of the filter, and the data modes differ from plain sideband only in the preset width.
             Kind::Cw | Kind::Usb | Kind::DigU | Kind::Lsb | Kind::DigL => z.re,
             Kind::Am => self.block_dc(z.magnitude()),
             Kind::Sam => self.synchronous(z),
@@ -191,8 +124,7 @@ impl DetectorBank {
         }
     }
 
-    /// Puts back the offset the filter removed, so the sample is referenced to
-    /// the tuning point.
+    /// Puts back the offset the filter removed, so the sample is referenced to the tuning point.
     #[inline]
     fn restore(&mut self, z: Complex) -> Complex {
         if self.step == 0.0 {
@@ -218,19 +150,13 @@ impl DetectorBank {
     }
 
     /// Synchronous amplitude detection.
-    ///
-    /// The loop drives the recovered carrier so that the signal, rotated by its
-    /// conjugate, has no quadrature component. The in phase component is then
-    /// the modulation plus the carrier, and the blocker removes the carrier.
+    /// The loop drives the recovered carrier so that the signal, rotated by its conjugate, has no quadrature component. The in phase component is then the modulation plus the carrier, and the blocker removes the carrier.
     #[inline]
     fn synchronous(&mut self, z: Complex) -> f32 {
         let (s, c) = (self.sam_phase.sin() as f32, self.sam_phase.cos() as f32);
         let rotated = z.mul_conj(Complex::new(c, s));
 
-        // The phase error, approximated by the quadrature component normalized
-        // by the magnitude. Normalizing is what keeps the loop bandwidth
-        // independent of the signal level, so a fade does not slow the loop down
-        // exactly when it is needed most.
+        // Phase error: the quadrature component over the magnitude. The normalization keeps the loop bandwidth independent of the signal level, so a fade does not slow the loop.
         let magnitude = rotated.magnitude().max(1e-9);
         let error = rotated.im / magnitude;
 
@@ -242,9 +168,7 @@ impl DetectorBank {
             self.sam_phase += std::f64::consts::TAU;
         }
 
-        // Lock is judged from the mean square error over a second or so. A loop
-        // chasing noise has an error near its full range; one that is locked has
-        // an error near nought.
+        // Lock is judged from the mean square error over a second or so. A loop chasing noise has an error near its full range; one that is locked has an error near nought.
         self.sam_error_avg += 0.0005 * (error * error - self.sam_error_avg);
         self.sam_locked = self.sam_error_avg < 0.02;
 
@@ -252,11 +176,7 @@ impl DetectorBank {
     }
 
     /// Frequency discriminator.
-    ///
-    /// The phase difference between two consecutive samples is the instantaneous
-    /// frequency. Taken as the argument of the product with the conjugate, which
-    /// needs one arctangent and no unwrapping: the result is already in the
-    /// principal range by construction.
+    /// The phase difference between two consecutive samples is the instantaneous frequency. Taken as the argument of the product with the conjugate, which needs one arctangent and no unwrapping: the result is already in the principal range by construction.
     #[inline]
     fn discriminate(&mut self, z: Complex) -> f32 {
         let d = z.mul_conj(self.previous);

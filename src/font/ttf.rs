@@ -1,5 +1,4 @@
 //! TrueType font file parsing.
-//!
 //! Scope: the tables needed to place and rasterize glyphs, nothing else.
 //!   head  units per em and the loca index format
 //!   hhea  ascender, descender, line gap, horizontal metric count
@@ -9,14 +8,8 @@
 //!   glyf  outlines, simple and composite
 //!   cmap  character to glyph mapping, formats 0, 4, 6 and 12
 //!   kern  legacy pair kerning, format 0 horizontal subtables
-//!
-//! Not supported: CFF outlines (OpenType files with an OTTO signature),
-//! hinting programs, GPOS and GSUB. Modern faces carry their kerning in GPOS,
-//! so an empty kern map is the normal case and not an error.
-//!
-//! All multi byte values in a font file are big endian. Every read is bounds
-//! checked; a truncated or malformed file produces an error or an empty
-//! outline instead of a panic.
+//! Not supported: CFF outlines (OpenType files with an OTTO signature), hinting programs, GPOS and GSUB. Modern faces carry their kerning in GPOS, so an empty kern map is the normal case and not an error.
+//! All multi byte values in a font file are big endian. Every read is bounds checked; a truncated or malformed file produces an error or an empty outline instead of a panic.
 
 use std::collections::HashMap;
 
@@ -87,8 +80,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Outline point in font units. Off curve points are quadratic control
-/// points; TrueType never uses cubic curves in glyf.
+/// Outline point in font units. Off curve points are quadratic control points; TrueType never uses cubic curves in glyf.
 #[derive(Debug, Clone, Copy)]
 pub struct Point {
     pub x: f32,
@@ -106,8 +98,7 @@ pub struct Outline {
     pub y_max: f32,
 }
 
-/// Affine transform in the row vector convention used by composite glyphs:
-/// x' = a*x + c*y + dx, y' = b*x + d*y + dy.
+/// Affine transform in the row vector convention used by composite glyphs: x' = a*x + c*y + dx, y' = b*x + d*y + dy.
 #[derive(Debug, Clone, Copy)]
 struct Transform {
     a: f32,
@@ -153,8 +144,7 @@ enum Cmap {
 pub struct Font {
     data: Vec<u8>,
     pub units_per_em: f32,
-    /// Vertical metrics in font units, taken from hhea. The descender is
-    /// negative, matching the file convention.
+    /// Vertical metrics in font units, taken from hhea. The descender is negative, matching the file convention.
     pub ascender: f32,
     pub descender: f32,
     pub line_gap: f32,
@@ -170,17 +160,14 @@ pub struct Font {
     cmap: Cmap,
     /// Symbol fonts map their glyphs into the private use area at 0xF000.
     cmap_symbol: bool,
-    /// Key is the left glyph in the high half and the right glyph in the low
-    /// half; value is the adjustment in font units.
+    /// Key is the left glyph in the high half and the right glyph in the low half; value is the adjustment in font units.
     kern: HashMap<u32, i16>,
 }
 
 impl Font {
-    /// Parses a font file image. The buffer is kept because glyph records are
-    /// decoded lazily on first use.
+    /// Parses a font file image. The buffer is kept because glyph records are decoded lazily on first use.
     pub fn parse(data: Vec<u8>) -> Result<Font> {
-        // A collection file starts with a ttcf header holding a table of
-        // offsets; only the first face is used.
+        // A collection file starts with a ttcf header holding a table of offsets; only the first face is used.
         let mut base = 0usize;
         if read_u32(&data, 0)? == tag(b"ttcf") {
             let count = read_u32(&data, 8)?;
@@ -198,8 +185,7 @@ impl Font {
             return Err(err("unrecognized font format"));
         }
 
-        // The table directory holds sixteen bytes per record: tag, checksum,
-        // offset and length.
+        // The table directory holds sixteen bytes per record: tag, checksum, offset and length.
         let num_tables = read_u16(&data, base + 4)? as usize;
         let mut tables: HashMap<u32, (usize, usize)> = HashMap::with_capacity(num_tables);
         for i in 0..num_tables {
@@ -207,8 +193,7 @@ impl Font {
             let t = read_u32(&data, rec)?;
             let off = read_u32(&data, rec + 8)? as usize;
             let len = read_u32(&data, rec + 12)? as usize;
-            // Truncated files are common in the wild; clamp instead of
-            // rejecting the whole face.
+            // Truncated files are common in the wild; clamp instead of rejecting the whole face.
             if off < data.len() {
                 tables.insert(t, (off, len.min(data.len() - off)));
             }
@@ -234,8 +219,7 @@ impl Font {
 
         let num_glyphs = read_u16(&data, maxp.0 + 4)?;
 
-        // loca stores either halved sixteen bit offsets or plain thirty two
-        // bit offsets, selected by indexToLocFormat.
+        // loca stores either halved sixteen bit offsets or plain thirty two bit offsets, selected by indexToLocFormat.
         let entries = num_glyphs as usize + 1;
         let mut loca = Vec::with_capacity(entries);
         if index_to_loc == 0 {
@@ -332,8 +316,7 @@ impl Font {
         r.unwrap_or(0)
     }
 
-    /// Advance width in font units. Glyphs past the metric array reuse the
-    /// last entry, which is how monospaced tails are encoded.
+    /// Advance width in font units. Glyphs past the metric array reuse the last entry, which is how monospaced tails are encoded.
     pub fn advance(&self, glyph: u16) -> f32 {
         let n = self.num_h_metrics as usize;
         if n == 0 {
@@ -352,8 +335,7 @@ impl Font {
         self.kern.get(&key).copied().unwrap_or(0) as f32
     }
 
-    /// Decodes the outline of one glyph. Returns None for empty glyphs such
-    /// as the space character and for records that fail validation.
+    /// Decodes the outline of one glyph. Returns None for empty glyphs such as the space character and for records that fail validation.
     pub fn outline(&self, glyph: u16) -> Option<Outline> {
         let mut out = Outline::default();
         if self.load_outline(glyph, &mut out, Transform::identity(), 0).is_err() {
@@ -363,9 +345,7 @@ impl Font {
             return None;
         }
 
-        // The bounding box is recomputed from the points rather than taken
-        // from the glyph header: composite headers are unreliable and control
-        // points may reach outside the stated box.
+        // The bounding box is recomputed from the points rather than taken from the glyph header: composite headers are unreliable and control points may reach outside the stated box.
         let mut x_min = f32::MAX;
         let mut y_min = f32::MAX;
         let mut x_max = f32::MIN;
@@ -395,8 +375,7 @@ impl Font {
         xf: Transform,
         depth: u32,
     ) -> Result<()> {
-        // Composite glyphs may nest; five levels is far beyond what real
-        // fonts use and stops a malformed file from recursing forever.
+        // Composite glyphs may nest; five levels is far beyond what real fonts use and stops a malformed file from recursing forever.
         if depth > 5 {
             return Ok(());
         }
@@ -424,8 +403,7 @@ impl Font {
         }
     }
 
-    /// Simple glyph layout: contour end indices, then the instruction block,
-    /// then run length encoded flags, then delta encoded coordinates.
+    /// Simple glyph layout: contour end indices, then the instruction block, then run length encoded flags, then delta encoded coordinates.
     fn parse_simple(
         &self,
         g_off: usize,
@@ -477,9 +455,7 @@ impl Font {
             }
         }
 
-        // Coordinates are deltas. A short delta is one unsigned byte whose
-        // sign comes from the SAME_OR_POSITIVE bit; a long delta is signed.
-        // When the short bit is clear and SAME is set, the delta is zero.
+        // Coordinates are deltas. A short delta is one unsigned byte whose sign comes from the SAME_OR_POSITIVE bit; a long delta is signed. When the short bit is clear and SAME is set, the delta is zero.
         let mut xs = Vec::with_capacity(num_points);
         let mut x = 0i32;
         for &f in &flags {
@@ -523,8 +499,7 @@ impl Font {
         Ok(())
     }
 
-    /// Composite glyph: a chain of component references with an optional
-    /// scale, each contributing the contours of another glyph.
+    /// Composite glyph: a chain of component references with an optional scale, each contributing the contours of another glyph.
     fn parse_composite(
         &self,
         g_off: usize,
@@ -555,12 +530,10 @@ impl Font {
             } else {
                 (r.u8()? as i8 as f32, r.u8()? as i8 as f32)
             };
-            // The point matching form aligns two contours by point index and
-            // is not implemented; such a component lands at the origin.
+            // The point matching form aligns two contours by point index and is not implemented; such a component lands at the origin.
             let (dx, dy) = if flags & ARGS_ARE_XY_VALUES != 0 { (arg1, arg2) } else { (0.0, 0.0) };
 
-            // Scale factors are F2Dot14, a signed fixed point value with
-            // fourteen fraction bits.
+            // Scale factors are F2Dot14, a signed fixed point value with fourteen fraction bits.
             let f2dot14 = |v: i16| v as f32 / 16384.0;
             let mut component = Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, dx, dy };
             if flags & WE_HAVE_A_SCALE != 0 {
@@ -587,8 +560,7 @@ impl Font {
     }
 }
 
-/// Picks the most capable cmap subtable. Full Unicode tables win over the
-/// basic plane, and a symbol table is the last resort.
+/// Picks the most capable cmap subtable. Full Unicode tables win over the basic plane, and a symbol table is the last resort.
 fn select_cmap(data: &[u8], off: usize) -> Result<(Cmap, bool)> {
     let count = read_u16(data, off + 2)? as usize;
     let mut best: Option<(u32, usize, bool)> = None;
@@ -643,8 +615,7 @@ fn lookup_format0(data: &[u8], off: usize, cp: u32) -> Result<u16> {
     Ok(data.get(off + 6 + cp as usize).copied().unwrap_or(0) as u16)
 }
 
-/// Segmented mapping. Layout after the twelve byte header:
-/// endCode, one padding word, startCode, idDelta, idRangeOffset.
+/// Segmented mapping. Layout after the twelve byte header: endCode, one padding word, startCode, idDelta, idRangeOffset.
 fn lookup_format4(data: &[u8], off: usize, cp: u32) -> Result<u16> {
     if cp > 0xFFFF {
         return Ok(0);
@@ -681,9 +652,7 @@ fn lookup_format4(data: &[u8], off: usize, cp: u32) -> Result<u16> {
     let delta = read_u16(data, id_deltas + lo * 2)?;
     let range_offset = read_u16(data, id_ranges + lo * 2)?;
 
-    // A zero range offset means the glyph is the code point plus the delta,
-    // both wrapping at sixteen bits. Otherwise the offset is a byte distance
-    // from its own slot into the glyph index array.
+    // A zero range offset means the glyph is the code point plus the delta, both wrapping at sixteen bits. Otherwise the offset is a byte distance from its own slot into the glyph index array.
     if range_offset == 0 {
         return Ok(cp.wrapping_add(delta));
     }
@@ -729,8 +698,7 @@ fn lookup_format12(data: &[u8], off: usize, cp: u32) -> Result<u16> {
     Ok(0)
 }
 
-/// Legacy kerning. Only version zero with format zero horizontal subtables is
-/// read; Apple style version one tables and class based formats are skipped.
+/// Legacy kerning. Only version zero with format zero horizontal subtables is read; Apple style version one tables and class based formats are skipped.
 fn parse_kern(data: &[u8], off: usize, len: usize) -> HashMap<u32, i16> {
     let mut map = HashMap::new();
     if read_u16(data, off).unwrap_or(1) != 0 {
@@ -773,8 +741,7 @@ fn parse_kern(data: &[u8], off: usize, len: usize) -> HashMap<u32, i16> {
     map
 }
 
-/// Reads the family name, preferring the Windows UTF-16 record. Used only for
-/// logging, so a failure downgrades to a placeholder.
+/// Reads the family name, preferring the Windows UTF-16 record. Used only for logging, so a failure downgrades to a placeholder.
 fn parse_name(data: &[u8], off: usize) -> Option<String> {
     let count = read_u16(data, off + 2).ok()? as usize;
     let storage = off + read_u16(data, off + 4).ok()? as usize;

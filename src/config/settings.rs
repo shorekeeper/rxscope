@@ -1,12 +1,6 @@
 //! Complete settings tree.
-//!
-//! Every subsystem owns one section. Sections implement load and store so a
-//! new option is added in exactly one place, and the generated INI carries
-//! inline documentation for the operator.
-//!
-//! Values are validated on load. Anything that could destabilize the DSP
-//! chain, such as an FFT size that is not a power of two, is clamped and
-//! reported.
+//! Every subsystem owns one section. Sections implement load and store so a new option is added in exactly one place, and the generated INI carries inline documentation for the operator.
+//! Values are validated on load. Anything that could destabilize the DSP chain, such as an FFT size that is not a power of two, is clamped and reported.
 
 use std::path::{Path, PathBuf};
 
@@ -44,12 +38,7 @@ macro_rules! config_enum {
 }
 
 /// Capture API.
-///
-/// The direction is not part of this: WASAPI exposes both input endpoints and
-/// output endpoints, the latter readable through the loopback path, and which
-/// one is used follows from the selected device rather than from a separate
-/// mode. The trait is implemented by hand instead of through the macro so the
-/// identifier written by earlier builds keeps loading.
+/// The direction is not part of this: WASAPI exposes both input endpoints and output endpoints, the latter readable through the loopback path, and which one is used follows from the selected device rather than from a separate mode. The trait is implemented by hand instead of through the macro so the identifier written by earlier builds keeps loading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioBackend {
     Wasapi,
@@ -117,10 +106,7 @@ config_enum!(WaterfallStyle {
 } default Classic);
 
 /// What follows the dial when it moves.
-///
-/// The audio span is centred on the dial by construction, so a retune moves
-/// every station to a different audio frequency. Three answers, and the last two
-/// differ only in whether the view moves with the record.
+/// The audio span is centred on the dial by construction, so a retune moves every station to a different audio frequency. Three answers, and the last two differ only in whether the view moves with the record.
 config_enum!(AnchorMode {
     Off => "off",
     Audio => "audio",
@@ -128,16 +114,8 @@ config_enum!(AnchorMode {
 } default Audio);
 
 /// Shape of an interface animation.
-///
-/// One curve rather than one per direction. The phase moves linearly in both
-/// directions and the curve is applied to it, so a curve that is fast at the
-/// start and gentle at the end reads that way on the way in and reads as the
-/// mirror on the way out. That pair is the correct one: the first pixels of
-/// motion are what tell the operator the press registered, so a slow start
-/// reads as a stall, while a dismissal may accelerate away.
-///
-/// A slow start on appearance is therefore not offered. It would be a setting
-/// that can only be set wrong.
+/// One curve rather than one per direction. The phase moves linearly in both directions and the curve is applied to it, so a curve that is fast at the start and gentle at the end reads that way on the way in and reads as the mirror on the way out. That pair is the correct one: the first pixels of motion are what tell the operator the press registered, so a slow start reads as a stall, while a dismissal may accelerate away.
+/// A slow start on appearance is therefore not offered. It would be a setting that can only be set wrong.
 config_enum!(AnimCurve {
     Linear => "linear",
     EaseOut => "ease_out",
@@ -146,32 +124,27 @@ config_enum!(AnimCurve {
 
 impl AnimCurve {
     /// Maps a linear phase to the eased one.
-    ///
-    /// Every curve maps nought to nought, which is what lets a caller test the
-    /// eased value to decide whether anything is still moving.
+    /// Every curve maps nought to nought, which is what lets a caller test the eased value to decide whether anything is still moving.
     pub fn apply(self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
         match self {
             AnimCurve::Linear => t,
-            // Cubic rather than quadratic: it leaves the start decisively and
-            // settles without the last tenth of the travel being visible.
-            AnimCurve::EaseOut => {
-                let u = 1.0 - t;
-                1.0 - u * u * u
+            // Quadratic: fast at the start and settling at the end.
+            AnimCurve::EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
+            // Two quadratic halves that meet in the middle. The curve is its own mirror, so it is symmetric in both directions.
+            AnimCurve::EaseInOut => {
+                if t < 0.5 {
+                    2.0 * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(2) * 0.5
+                }
             }
-            // Smoothstep, which is its own mirror, so this one is symmetric in
-            // both directions.
-            AnimCurve::EaseInOut => t * t * (3.0 - 2.0 * t),
         }
     }
 }
 
 /// How a selected tab is marked.
-///
-/// Two idioms exist and using both at once is what makes a strip look
-/// unfinished: an underline states the selection with one mark, an attached
-/// tab states it by continuing the surface below. Either is defensible, the
-/// pair is not.
+/// Two idioms exist and using both at once is what makes a strip look unfinished: an underline states the selection with one mark, an attached tab states it by continuing the surface below. Either is defensible, the pair is not.
 config_enum!(TabStyle {
     Underline => "underline",
     Attached => "attached",
@@ -248,33 +221,21 @@ config_enum!(MonitorWidth {
 } default Detector);
 
 /// How the port is reached.
-///
-/// Directly means this application holds it, which is what a single application
-/// wants and what costs nothing. Through the service means one exchange loop
-/// serves several applications, which is the only way a logging program and this
-/// one can address the same transceiver: a serial port carries one conversation
-/// and two programs sending the same request produce two identical replies that
-/// nothing can tell apart.
+/// Directly means this application holds it, which is what a single application wants and what costs nothing. Through the service means one exchange loop serves several applications, which is the only way a logging program and this one can address the same transceiver: a serial port carries one conversation and two programs sending the same request produce two identical replies that nothing can tell apart.
 config_enum!(RigTransport {
     Direct => "direct",
     Shared => "shared",
 } default Direct);
 
 /// State a modem control line is held in.
-///
-/// Low by default and the reason is safety rather than convention: on many
-/// interface cables one of these keys the transmitter, so a port opened with
-/// them asserted would transmit before the operator had decided anything.
+/// Low by default and the reason is safety rather than convention: on many interface cables one of these keys the transmitter, so a port opened with them asserted would transmit before the operator had decided anything.
 config_enum!(RigLine {
     Low => "low",
     High => "high",
 } default Low);
 
 /// Which side of the dial the audio spectrum sits on.
-///
-/// Derived from the mode the transceiver reports whenever it reports one. The
-/// two explicit settings exist for a receiver whose description cannot read the
-/// mode, and for a converter that inverts the spectrum.
+/// Derived from the mode the transceiver reports whenever it reports one. The two explicit settings exist for a receiver whose description cannot read the mode, and for a converter that inverts the spectrum.
 config_enum!(SidebandMode {
     Auto => "auto",
     Upper => "upper",
@@ -282,25 +243,14 @@ config_enum!(SidebandMode {
 } default Auto);
 
 /// What the application is being used as.
-///
-/// The two are not variations of one arrangement, they are different
-/// instruments. Recognising keying wants a detector per carrier, a threshold
-/// derived from the envelope statistics and no gain loop anywhere near the
-/// signal. Listening to one signal wants a filter, a demodulator, noise
-/// reduction and a gain loop. Several of the second set actively destroy the
-/// first, which is why the mode exists at all rather than a row of independent
-/// switches.
+/// The two are not variations of one arrangement, they are different instruments. Recognising keying wants a detector per carrier, a threshold derived from the envelope statistics and no gain loop anywhere near the signal. Listening to one signal wants a filter, a demodulator, noise reduction and a gain loop. Several of the second set actively destroy the first, which is why the mode exists at all rather than a row of independent switches.
 config_enum!(OperatingMode {
     Skimmer => "skimmer",
     Sdr => "sdr",
 } default Skimmer);
 
 /// Demodulator used in the receiver mode.
-///
-/// Independent of what the transceiver is set to. The two are coupled by the
-/// setting below when the operator asks for it, and are otherwise separate:
-/// a receiver fed I/Q demodulates for itself, and a receiver fed audio still
-/// needs a mode to derive its filter and its decoder gating from.
+/// Independent of what the transceiver is set to. The two are coupled by the setting below when the operator asks for it, and are otherwise separate: a receiver fed I/Q demodulates for itself, and a receiver fed audio still needs a mode to derive its filter and its decoder gating from.
 config_enum!(Detector {
     Cw => "cw",
     Usb => "usb",
@@ -313,23 +263,10 @@ config_enum!(Detector {
 } default Usb);
 
 /// Which noise reduction runs.
-///
 /// The two methods do different things and neither is better in general.
-///
-/// A predictor separates the predictable part of a signal from the
-/// unpredictable part and keeps the first. A steady tone is predictable and
-/// noise is not, so on keying and on data it works and costs nothing in
-/// latency. Speech is not predictable over the horizon a short filter sees, so
-/// on voice it removes the speech along with the noise.
-///
-/// Spectral subtraction estimates the noise floor per frequency and removes it,
-/// which is what voice needs. It costs one block of latency and produces
-/// musical noise when pushed, which is the characteristic failure of the method
-/// and the reason many operators switch it off.
-///
-/// Automatic chooses from the detector, because the detector already states
-/// which kind of signal is being received. That is a decision the operator has
-/// made once and should not have to make twice.
+/// A predictor separates the predictable part of a signal from the unpredictable part and keeps the first. A steady tone is predictable and noise is not, so on keying and on data it works and costs nothing in latency. Speech is not predictable over the horizon a short filter sees, so on voice it removes the speech along with the noise.
+/// Spectral subtraction estimates the noise floor per frequency and removes it, which is what voice needs. It costs one block of latency and produces musical noise when pushed, which is the characteristic failure of the method and the reason many operators switch it off.
+/// Automatic chooses from the detector, because the detector already states which kind of signal is being received. That is a decision the operator has made once and should not have to make twice.
 config_enum!(NrMethod {
     Auto => "auto",
     Predictor => "predictor",
@@ -344,27 +281,15 @@ config_enum!(ModeLink {
 } default Follow);
 
 /// Sample layout inside a ring segment.
-///
-/// Integer by default. A sound card input carries sixty to seventy decibels of
-/// usable range and sixteen bits hold ninety six, so nothing measurable is
-/// lost, and the file is half the size of the float one. Float exists for a
-/// receiver that genuinely delivers more, and for a session where the recording
-/// is the measurement rather than a note of it.
+/// Integer by default. A sound card input carries sixty to seventy decibels of usable range and sixteen bits hold ninety six, so nothing measurable is lost, and the file is half the size of the float one. Float exists for a receiver that genuinely delivers more, and for a session where the recording is the measurement rather than a note of it.
 config_enum!(RecordFormat {
     I16 => "i16",
     F32 => "f32",
 } default I16);
 
 /// Container an export is written into.
-///
-/// Three, because they answer three different questions and none of them
-/// answers two.
-///
-/// Uncompressed opens everywhere and is what a second tool expects. Lossless
-/// halves the size and keeps every sample, which is what archiving a signal
-/// worth re-decoding needs. Lossy is a quarter of the size and destroys the
-/// weak signals first, which makes it right for sending a recording to somebody
-/// and wrong for keeping one.
+/// Three, because they answer three different questions and none of them answers two.
+/// Uncompressed opens everywhere and is what a second tool expects. Lossless halves the size and keeps every sample, which is what archiving a signal worth re-decoding needs. Lossy is a quarter of the size and destroys the weak signals first, which makes it right for sending a recording to somebody and wrong for keeping one.
 config_enum!(ExportFormat {
     Wav => "wav",
     Lossless => "lossless",
@@ -373,39 +298,15 @@ config_enum!(ExportFormat {
 
 impl Detector {
     /// Filter edges the mode is normally worked with, in hertz.
-    ///
-    /// Applied when the mode changes, which is what makes a mode selection do
-    /// something visible rather than merely rename the detector. The operator
-    /// may move either edge afterwards and the preset is not reimposed until
-    /// the mode changes again.
-    ///
-    /// The lower edge sits at nought for every mode that has no reason to
-    /// exclude the carrier region. An earlier arrangement held it above nought
-    /// to keep the offset of the sound card out of the passband, but the
-    /// capture front end removes that offset before anything downstream sees
-    /// it, so the reason had already gone. On a quadrature input the honest
-    /// upper sideband is everything above the carrier; the three hundred hertz
-    /// gap is a convention borrowed from a crystal filter that had to be offset
-    /// and that this chain does not have.
-    ///
+    /// Applied when the mode changes, which is what makes a mode selection do something visible rather than merely rename the detector. The operator may move either edge afterwards and the preset is not reimposed until the mode changes again.
+    /// The lower edge sits at nought for every mode that has no reason to exclude the carrier region. An earlier arrangement held it above nought to keep the offset of the sound card out of the passband, but the capture front end removes that offset before anything downstream sees it, so the reason had already gone. On a quadrature input the honest upper sideband is everything above the carrier; the three hundred hertz gap is a convention borrowed from a crystal filter that had to be offset and that this chain does not have.
     /// The two inputs still need different presets, and not by a little.
-    ///
-    /// Demodulated audio from a transceiver is entirely positive: the
-    /// transceiver already chose the sideband and delivered the result at
-    /// baseband, so both sidebands come out as the same positive band and there
-    /// is nothing below nought to pass. The edges are absolute audio.
-    ///
-    /// A complex signal is centred on the tuning point and genuinely has two
-    /// halves, so the edges are measured from that point and the lower sideband
-    /// lives below it. Keying is symmetric there, because the tuning point is
-    /// the signal itself; what makes it audible is the beat oscillator rather
-    /// than an offset in the filter.
+    /// Demodulated audio from a transceiver is entirely positive: the transceiver already chose the sideband and delivered the result at baseband, so both sidebands come out as the same positive band and there is nothing below nought to pass. The edges are absolute audio.
+    /// A complex signal is centred on the tuning point and genuinely has two halves, so the edges are measured from that point and the lower sideband lives below it. Keying is symmetric there, because the tuning point is the signal itself; what makes it audible is the beat oscillator rather than an offset in the filter.
     pub fn filter_preset(self, complex_input: bool) -> (f32, f32) {
         if !complex_input {
             return match self {
-                // Narrow enough to separate two stations a hundred hertz apart,
-                // wide enough not to ring on the keying it is passing, and
-                // placed where a transceiver puts its sidetone.
+                // Narrow enough to separate two stations a hundred hertz apart, wide enough not to ring on the keying it is passing, and placed where a transceiver puts its sidetone.
                 Detector::Cw => (400.0, 1000.0),
                 Detector::Usb | Detector::DigU | Detector::Lsb | Detector::DigL => {
                     (0.0, 2700.0)
@@ -416,10 +317,7 @@ impl Detector {
         }
 
         match self {
-            // Symmetric about the tuning point. A beat oscillator supplies the
-            // pitch, which is what a receiver with an intermediate frequency
-            // does and what keeps the readout naming the signal rather than
-            // naming a point six hundred hertz below it.
+            // Symmetric about the tuning point. A beat oscillator supplies the pitch, which is what a receiver with an intermediate frequency does and what keeps the readout naming the signal rather than naming a point six hundred hertz below it.
             Detector::Cw => (-300.0, 300.0),
             Detector::Usb | Detector::DigU => (0.0, 2700.0),
             Detector::Lsb | Detector::DigL => (-2700.0, 0.0),
@@ -430,9 +328,7 @@ impl Detector {
     }
 
     /// True when the mode selects one half of a two sided spectrum.
-    ///
-    /// Only such a mode is affected by which half a complex input carries, and
-    /// only such a mode collapses onto its opposite on a real input.
+    /// Only such a mode is affected by which half a complex input carries, and only such a mode collapses onto its opposite on a real input.
     pub fn is_sideband(self) -> bool {
         matches!(
             self,
@@ -445,17 +341,13 @@ impl Detector {
         matches!(self, Detector::Lsb | Detector::DigL)
     }
 
-    /// True when the mode is keyed and therefore needs a beat oscillator on a
-    /// complex input.
+    /// True when the mode is keyed and therefore needs a beat oscillator on a complex input.
     pub fn is_keyed(self) -> bool {
         matches!(self, Detector::Cw)
     }
 
     /// True when the mode needs a carrier the receiver has not already removed.
-    ///
-    /// Amplitude and frequency detection operate on a modulated carrier. Audio
-    /// from a transceiver has none: the transceiver detected it already, and
-    /// detecting the result a second time produces noise rather than a signal.
+    /// Amplitude and frequency detection operate on a modulated carrier. Audio from a transceiver has none: the transceiver detected it already, and detecting the result a second time produces noise rather than a signal.
     pub fn needs_carrier(self) -> bool {
         matches!(self, Detector::Am | Detector::Sam | Detector::Fm)
     }
@@ -497,9 +389,7 @@ impl PanelSection {
     }
 }
 
-/// Composable tabs. The settings tab is deliberately absent: it carries the
-/// controls that configure everything else, including this list, so a layout
-/// that removed it would be unrecoverable from inside the application.
+/// Composable tabs. The settings tab is deliberately absent: it carries the controls that configure everything else, including this list, so a layout that removed it would be unrecoverable from inside the application.
 pub const PANEL_TABS: usize = 4;
 
 #[derive(Debug, Clone)]
@@ -507,11 +397,7 @@ pub struct PanelSettings {
     /// One ordered list per composable tab, indexed by the tab position.
     pub tabs: [Vec<PanelSection>; PANEL_TABS],
     /// Sections this configuration has already seen.
-    ///
-    /// Without it there is no way to tell a section the operator removed from
-    /// one a later build added, because both are absent from every tab. The
-    /// first must stay removed and the second must appear, and those are
-    /// opposite actions on the same evidence.
+    /// Without it there is no way to tell a section the operator removed from one a later build added, because both are absent from every tab. The first must stay removed and the second must appear, and those are opposite actions on the same evidence.
     known: Vec<PanelSection>,
 }
 
@@ -519,10 +405,7 @@ impl Default for PanelSettings {
     fn default() -> Self {
         use PanelSection::*;
         PanelSettings {
-            // Every section appears exactly once. A section in two tabs shares
-            // its settings between them, which is legal and confusing: the same
-            // control in two places invites the belief that they are two
-            // settings, and the tab names stop meaning anything.
+            // Every section appears exactly once. A section in two tabs shares its settings between them, which is legal and confusing: the same control in two places invites the belief that they are two settings, and the tab names stop meaning anything.
             tabs: [
                 // Receive: the radio and what it is doing to one signal.
                 vec![Rig, Receiver, Meter],
@@ -559,10 +442,7 @@ impl PanelSettings {
     }
 
     /// Restores one tab to the composition the build ships with.
-    ///
-    /// The editor can empty a tab, and an empty tab offers no way to tell
-    /// whether the composition is deliberate or lost. A restore per tab is the
-    /// smallest action that always leads back to a known state.
+    /// The editor can empty a tab, and an empty tab offers no way to tell whether the composition is deliberate or lost. A restore per tab is the smallest action that always leads back to a known state.
     pub fn reset_tab(&mut self, tab: usize) {
         let defaults = PanelSettings::default();
         if let (Some(target), Some(source)) = (self.tabs.get_mut(tab), defaults.tabs.get(tab)) {
@@ -571,14 +451,8 @@ impl PanelSettings {
     }
 
     /// Places sections the configuration has never seen.
-    ///
-    /// A section added by a later build reaches no tab, and nothing in the
-    /// interface reveals that it exists. It is placed where the defaults hold
-    /// it, which is the one position that is not arbitrary.
-    ///
-    /// A section the operator removed is equally absent, and is left alone: it
-    /// appears in the seen list, so the two cases are distinguished by evidence
-    /// rather than by guessing which is more likely.
+    /// A section added by a later build reaches no tab, and nothing in the interface reveals that it exists. It is placed where the defaults hold it, which is the one position that is not arbitrary.
+    /// A section the operator removed is equally absent, and is left alone: it appears in the seen list, so the two cases are distinguished by evidence rather than by guessing which is more likely.
     fn adopt_unknown(&mut self) {
         let defaults = PanelSettings::default();
         for section in PanelSection::all() {
@@ -613,8 +487,7 @@ impl SectionIo for PanelSettings {
         for (index, key) in Self::KEYS.iter().enumerate() {
             let raw = ini.get_list(Self::NAME, key);
             if raw.is_empty() {
-                // An absent key means the file predates this tab, so the
-                // default composition stands for it.
+                // An absent key means the file predates this tab, so the default composition stands for it.
                 result.tabs[index] = PanelSettings::default().tabs[index].clone();
                 continue;
             }
@@ -624,8 +497,7 @@ impl SectionIo for PanelSettings {
             for name in &raw {
                 match PanelSection::from_config(name.to_ascii_lowercase().as_str()) {
                     Some(s) => {
-                        // Duplicates would give one group two identity scopes
-                        // and two sets of retained state.
+                        // Duplicates would give one group two identity scopes and two sets of retained state.
                         if !list.contains(&s) {
                             list.push(s);
                         }
@@ -649,8 +521,7 @@ impl SectionIo for PanelSettings {
                 }
             }
         }
-        // A file written before the seen list existed states it implicitly:
-        // whatever is on a tab has been seen, and nothing else has.
+        // A file written before the seen list existed states it implicitly: whatever is on a tab has been seen, and nothing else has.
         if result.known.is_empty() {
             for tab in &result.tabs {
                 for s in tab {
@@ -680,8 +551,7 @@ impl SectionIo for PanelSettings {
             ini.set_list(s, key, &names);
         }
 
-        // Everything on a tab has been seen by definition; the rest of the list
-        // is what was removed on purpose.
+        // Everything on a tab has been seen by definition; the rest of the list is what was removed on purpose.
         let mut seen: Vec<PanelSection> = self.known.clone();
         for tab in &self.tabs {
             for section in tab {
@@ -701,17 +571,8 @@ impl SectionIo for PanelSettings {
 // ---------------------------------------------------------------- bands
 
 /// Where the operator last was on each band.
-///
-/// A band stack, which every transceiver front panel and every logging program
-/// has, and which an operator reaches for without thinking: press the band and
-/// be back where you left it, in the mode you were using. Without one a band
-/// change is a frequency to remember and a mode to reselect, and the operator
-/// remembers neither after the third band.
-///
-/// The mode is part of the entry rather than left alone. An operator works one
-/// band in keying and the next in voice, and a stack that restored the frequency
-/// and not the mode would put them on the right frequency listening through the
-/// wrong filter.
+/// A band stack, which every transceiver front panel and every logging program has, and which an operator reaches for without thinking: press the band and be back where you left it, in the mode you were using. Without one a band change is a frequency to remember and a mode to reselect, and the operator remembers neither after the third band.
+/// The mode is part of the entry rather than left alone. An operator works one band in keying and the next in voice, and a stack that restored the frequency and not the mode would put them on the right frequency listening through the wrong filter.
 #[derive(Debug, Clone, Default)]
 pub struct BandSettings {
     pub entries: Vec<BandEntry>,
@@ -754,9 +615,7 @@ impl SectionIo for BandSettings {
 
     fn load(ini: &Ini) -> Self {
         let mut out = BandSettings::default();
-        // One list rather than one key per band. The set of bands is stated by
-        // the plan rather than by this file, so a key per band would mean this
-        // code holding a second copy of that set.
+        // One list rather than one key per band. The set of bands is stated by the plan rather than by this file, so a key per band would mean this code holding a second copy of that set.
         for item in ini.get_list(Self::NAME, "stack") {
             let mut parts = item.split(':');
             let band = parts.next().unwrap_or("").trim().to_string();
@@ -792,78 +651,47 @@ impl SectionIo for BandSettings {
 // ----------------------------------------------------------- appearance
 
 /// Visual style.
-///
-/// Held apart from the interface section because the two answer different
-/// questions. The interface section decides how large the window is and which
-/// font it uses; this one decides how the same widgets look and how much of the
-/// drawing is chrome rather than data.
-///
-/// Every entry here is a choice rather than a requirement, which is why they
-/// are settings at all: the skeleton of the layout is not configurable and the
-/// decoration is.
+/// Held apart from the interface section because the two answer different questions. The interface section decides how large the window is and which font it uses; this one decides how the same widgets look and how much of the drawing is chrome rather than data.
+/// Every entry here is a choice rather than a requirement, which is why they are settings at all: the skeleton of the layout is not configurable and the decoration is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppearanceSettings {
     /// Draw the window frame and the caption with the same style as the rest.
-    ///
-    /// The system frame is drawn by the compositor in the system palette, so it
-    /// never matches a dark instrument panel and cannot be made to. Removing it
-    /// costs a hit test and a row of buttons.
+    /// The system frame is drawn by the compositor in the system palette, so it never matches a dark instrument panel and cannot be made to. Removing it costs a hit test and a row of buttons.
     pub custom_frame: bool,
-    /// Height of the caption strip, in logical units. Also the toolbar height,
-    /// because the two are the same row.
+    /// Height of the caption strip, in logical units. Also the toolbar height, because the two are the same row.
     pub caption_height: f32,
     /// Outline the widget that holds keyboard focus.
     pub focus_ring: bool,
     /// Let the accent mark hover and press as well as focus and data.
-    ///
-    /// Off by default. The accent already marks the trace, the meter, the
-    /// markers and the frequency; adding hover to that list means it marks
-    /// nothing in particular, and it makes the panel flicker as the pointer
-    /// crosses it.
+    /// Off by default. The accent already marks the trace, the meter, the markers and the frequency; adding hover to that list means it marks nothing in particular, and it makes the panel flicker as the pointer crosses it.
     pub accent_hover: bool,
     /// Accent stripe on the leading edge of every group header.
     pub group_tick: bool,
     pub tab_style: TabStyle,
     /// Animate the transitions the interface has.
-    ///
-    /// A list revealing itself, a switch travelling, the tab bar moving between
-    /// two positions. Off snaps every one of them, which is what an operator who
-    /// wants no motion means: one switch rather than one per element, because two
-    /// independent animation systems drift apart.
+    /// A list revealing itself, a switch travelling, the tab bar moving between two positions. Off snaps every one of them, which is what an operator who wants no motion means: one switch rather than one per element, because two independent animation systems drift apart.
     pub animate: bool,
     /// Duration of one transition, in milliseconds.
     pub anim_ms: f32,
     pub anim_curve: AnimCurve,
     /// Size of a hint line, as a fraction of the interface font.
     pub hint_scale: f32,
+    /// Show the explanatory lines inside the groups. Off hides all of them, the ones that state a condition included.
+    pub show_hints: bool,
     /// Align the numeric readouts of one group into a column.
     pub value_column: bool,
     /// Type a value into the numeric cell of a slider.
-    ///
-    /// Dragging resolves to the width of the track, which on a span of twelve
-    /// kilohertz is eighty hertz per pixel: a stated value cannot be reached by
-    /// pointing at all, only approached.
+    /// Dragging resolves to the width of the track, which on a span of twelve kilohertz is eighty hertz per pixel: a stated value cannot be reached by pointing at all, only approached.
     pub numeric_entry: bool,
     /// Opacity of the shade drawn under an open list, nought disabling it.
-    ///
-    /// States modality without motion. An open list otherwise hangs over a panel
-    /// with nothing to say that the panel beneath it takes no presses.
+    /// States modality without motion. An open list otherwise hangs over a panel with nothing to say that the panel beneath it takes no presses.
     pub popup_shade: f32,
     /// Mark a folded group that holds something switched on.
-    ///
-    /// A folded group hides whether anything inside it is running, which turns
-    /// folding from a summary into concealment.
+    /// A folded group hides whether anything inside it is running, which turns folding from a summary into concealment.
     pub group_activity: bool,
     /// Move focus with the keyboard.
-    ///
-    /// Tab and shift tab walk the controls in declaration order, the arrows step
-    /// a slider by the quantum it displays, space and enter operate a switch or a
-    /// button. Without it a panel of two hundred controls is reachable by pointer
-    /// alone, which means it is unreachable while one hand is on the transceiver.
-    ///
-    /// A switch rather than a fixed capability, because space on a focused
-    /// control competes with space for the replay transport: an operator who uses
-    /// the second and not the first is entitled to say so.
+    /// Tab and shift tab walk the controls in declaration order, the arrows step a slider by the quantum it displays, space and enter operate a switch or a button. Without it a panel of two hundred controls is reachable by pointer alone, which means it is unreachable while one hand is on the transceiver.
+    /// A switch rather than a fixed capability, because space on a focused control competes with space for the replay transport: an operator who uses the second and not the first is entitled to say so.
     pub keyboard_focus: bool,
     /// Three short marks on a splitter, so it reads as a handle.
     pub splitter_grip: bool,
@@ -912,11 +740,11 @@ impl Default for AppearanceSettings {
             group_tick: false,
             tab_style: TabStyle::Underline,
             animate: true,
-            // Long enough to be a movement rather than a jump, short enough that
-            // a list is fully open before the pointer has travelled to a row.
+            // Long enough to be a movement rather than a jump, short enough that a list is fully open before the pointer has travelled to a row.
             anim_ms: 120.0,
             anim_curve: AnimCurve::EaseOut,
             hint_scale: 0.85,
+            show_hints: true,
             value_column: true,
             numeric_entry: true,
             popup_shade: 0.18,
@@ -928,8 +756,7 @@ impl Default for AppearanceSettings {
             group_padding: 6.0,
             row_height: 22.0,
             gap: 4.0,
-            // Darker than the panel by a clear margin, so the palette of the
-            // waterfall has room at its bottom end.
+            // Darker than the panel by a clear margin, so the palette of the waterfall has room at its bottom end.
             data_background_rgb: 0x0A0A0C,
             grid_minor_alpha: 0.45,
             grid_major_every: 5,
@@ -974,6 +801,7 @@ impl SectionIo for AppearanceSettings {
             anim_ms: ini.get_f32_clamped(Self::NAME, "anim_ms", d.anim_ms, 30.0, 500.0),
             anim_curve: ini.get_enum(Self::NAME, "anim_curve", d.anim_curve),
             hint_scale: ini.get_f32_clamped(Self::NAME, "hint_scale", d.hint_scale, 0.6, 1.0),
+            show_hints: ini.get_bool(Self::NAME, "show_hints", d.show_hints),
             value_column: ini.get_bool(Self::NAME, "value_column", d.value_column),
             numeric_entry: ini.get_bool(Self::NAME, "numeric_entry", d.numeric_entry),
             popup_shade: ini.get_f32_clamped(Self::NAME, "popup_shade", d.popup_shade, 0.0, 0.6),
@@ -1025,6 +853,9 @@ impl SectionIo for AppearanceSettings {
         ini.set_f32(s, "anim_ms", self.anim_ms);
         ini.set_enum(s, "anim_curve", self.anim_curve);
         ini.set_f32(s, "hint_scale", self.hint_scale);
+        ini.comment(s, "show_hints off hides every explanatory line of the side panel, the ones");
+        ini.comment(s, "that state a condition included.");
+        ini.set_bool(s, "show_hints", self.show_hints);
         ini.comment(s, "value_column aligns the numeric readouts of one group.");
         ini.set_bool(s, "value_column", self.value_column);
         ini.comment(s, "numeric_entry lets a slider value be typed: double click the number.");
@@ -1072,32 +903,19 @@ impl SectionIo for AppearanceSettings {
 // ---------------------------------------------------------------- record
 
 /// Cyclic recording.
-///
-/// The audio is taken at the decoder rate rather than at the device rate, which
-/// fixes two things a device rate recording cannot. The rate is stable across a
-/// change of capture device, so a segment recorded yesterday plays back through
-/// the same chain today. And the pair is still a pair, so a quadrature input
-/// survives into the file and the replay can show both halves of the spectrum.
-///
-/// Segments rather than one wrapping file. A crash then costs one segment
-/// instead of the whole ring, the oldest is discarded with a file delete rather
-/// than a rewrite, and the operator can copy one out without a tool.
+/// The audio is taken at the decoder rate rather than at the device rate, which fixes two things a device rate recording cannot. The rate is stable across a change of capture device, so a segment recorded yesterday plays back through the same chain today. And the pair is still a pair, so a quadrature input survives into the file and the replay can show both halves of the spectrum.
+/// Segments rather than one wrapping file. A crash then costs one segment instead of the whole ring, the oldest is discarded with a file delete rather than a rewrite, and the operator can copy one out without a tool.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordSettings {
     pub enabled: bool,
     /// Directory the segments live in, relative to the configuration file.
     pub path: String,
     pub segment_seconds: u32,
-    /// Total the directory may occupy. The oldest segments are deleted once it
-    /// is exceeded, which is what makes the recording cyclic.
+    /// Total the directory may occupy. The oldest segments are deleted once it is exceeded, which is what makes the recording cyclic.
     pub budget_mb: u32,
     pub format: RecordFormat,
-    /// Duration of one block, which is also the granularity a replay can seek
-    /// to and the interval the dial frequency is sampled at.
-    ///
-    /// Half a second: fine enough that scrubbing lands where the pointer was
-    /// aimed, coarse enough that the block markers are a per cent of the file
-    /// rather than a tenth of it.
+    /// Duration of one block, which is also the granularity a replay can seek to and the interval the dial frequency is sampled at.
+    /// Half a second: fine enough that scrubbing lands where the pointer was aimed, coarse enough that the block markers are a per cent of the file rather than a tenth of it.
     pub block_seconds: f32,
     /// Begin recording as soon as capture starts.
     pub auto_start: bool,
@@ -1182,9 +1000,7 @@ pub struct RigSettings {
     pub enabled: bool,
     /// Name of a description file, without the extension.
     pub profile: String,
-    /// Directory the descriptions are read from. A relative path is resolved
-    /// against the directory of the executable, so a shortcut started from
-    /// anywhere finds the same files as a double click.
+    /// Directory the descriptions are read from. A relative path is resolved against the directory of the executable, so a shortcut started from anywhere finds the same files as a double click.
     pub profiles_path: String,
     pub port: String,
     pub baud: u32,
@@ -1194,17 +1010,10 @@ pub struct RigSettings {
     /// Which side of the dial the audio spectrum sits on.
     pub sideband: SidebandMode,
     /// Sidetone pitch assumed when the transceiver cannot report one.
-    ///
-    /// A keyed transceiver places the dial on the signal rather than on the
-    /// carrier, so a station exactly on the dial frequency is heard at this
-    /// pitch. Several descriptions cannot read it, and a wrong value moves every
-    /// frequency reading by the difference.
+    /// A keyed transceiver places the dial on the signal rather than on the carrier, so a station exactly on the dial frequency is heard at this pitch. Several descriptions cannot read it, and a wrong value moves every frequency reading by the difference.
     pub cw_pitch_hz: f32,
     /// Correction added to every frequency reading.
-    ///
-    /// For a converter, a transverter, or a description that reports an
-    /// oscillator other than the one in use. None of those is discoverable from
-    /// here, so the operator states it.
+    /// For a converter, a transverter, or a description that reports an oscillator other than the one in use. None of those is discoverable from here, so the operator states it.
     pub offset_hz: f32,
     /// Show the frequency over the display.
     pub show_readout: bool,
@@ -1213,30 +1022,18 @@ pub struct RigSettings {
     /// Show the last digit, giving a resolution of one hertz rather than ten.
     pub readout_fine: bool,
     /// Repeat while a readout digit is held.
-    ///
-    /// A front panel does. Without it, crossing a kilohertz by the hundred hertz
-    /// digit is ten separate presses, and by the ten hertz digit a hundred.
+    /// A front panel does. Without it, crossing a kilohertz by the hundred hertz digit is ten separate presses, and by the ten hertz digit a hundred.
     pub readout_repeat: bool,
     /// Label the spectrum in frequencies on the air rather than in audio.
     pub rf_axis: bool,
     /// Step a wheel over the readout moves when no digit is under the pointer.
     pub tune_step_hz: u32,
-    /// A click on the display moves the transceiver rather than pointing a
-    /// decoder at the signal.
-    ///
-    /// Off by default. Pointing a decoder is what the skimmer mode is for, and
-    /// an operator watching a band does not want the receiver to move every time
-    /// they look at a trace.
+    /// A click on the display moves the transceiver rather than pointing a decoder at the signal.
+    /// Off by default. Pointing a decoder is what the skimmer mode is for, and an operator watching a band does not want the receiver to move every time they look at a trace.
     pub click_tunes: bool,
     /// Script answering in place of a transceiver.
-    ///
-    /// A path, relative to the configuration file. Present because the
-    /// conditions worth exercising are the ones hardware cannot easily produce,
-    /// and because it is the only way to bring the whole application up against
-    /// a transceiver on a machine that has none.
-    ///
-    /// Takes precedence over the port and over the service, both of which hold
-    /// real hardware. Empty means no script, which is the ordinary case.
+    /// A path, relative to the configuration file. Present because the conditions worth exercising are the ones hardware cannot easily produce, and because it is the only way to bring the whole application up against a transceiver on a machine that has none.
+    /// Takes precedence over the port and over the service, both of which hold real hardware. Empty means no script, which is the ordinary case.
     pub replay_path: String,
 }
 
@@ -1349,83 +1146,36 @@ pub struct ReceiverSettings {
     pub detector: Detector,
     pub mode_link: ModeLink,
     /// Allow the receiver to tune independently of the transceiver.
-    ///
-    /// Off by default, and the default is the point. With it off the software
-    /// oscillator is held at nought, so the receiver sits on the dial and every
-    /// gesture that would move it moves the transceiver instead: the readout,
-    /// the display and the far end all name one frequency. With it on the
-    /// oscillator moves inside the captured span while the dial stays put,
-    /// which is what a panoramic receiver wants and is also the arrangement in
-    /// which the two quietly stop agreeing.
-    ///
-    /// Clicking the display keeps working either way. What changes is which of
-    /// the two the click moves.
+    /// Off by default, and the default is the point. With it off the software oscillator is held at nought, so the receiver sits on the dial and every gesture that would move it moves the transceiver instead: the readout, the display and the far end all name one frequency. With it on the oscillator moves inside the captured span while the dial stays put, which is what a panoramic receiver wants and is also the arrangement in which the two quietly stop agreeing.
+    /// Clicking the display keeps working either way. What changes is which of the two the click moves.
     pub tune_enabled: bool,
     /// Where the receiver listens inside the captured span, in hertz.
-    ///
-    /// The software local oscillator, and it exists only for a complex input.
-    /// There the application is the receiver: this point selects the signal,
-    /// the filter edges below are measured from it, and the audio a detector
-    /// produces is the offset from it.
-    ///
-    /// A real input is audio a transceiver already demodulated, so there is
-    /// nothing left to tune: the chain is a filter and must be transparent in
-    /// frequency, a tone at f leaving at f. The value is forced to nought
-    /// there, and moving the passband then changes which audio is heard and
-    /// with it the pitch of that audio, which is what filtering audio means.
+    /// The software local oscillator, and it exists only for a complex input. There the application is the receiver: this point selects the signal, the filter edges below are measured from it, and the audio a detector produces is the offset from it.
+    /// A real input is audio a transceiver already demodulated, so there is nothing left to tune: the chain is a filter and must be transparent in frequency, a tone at f leaving at f. The value is forced to nought there, and moving the passband then changes which audio is heard and with it the pitch of that audio, which is what filtering audio means.
     pub tune_hz: f32,
     /// Beat oscillator for keying on a complex input, in hertz.
-    ///
-    /// A keyed passband is symmetric about the tuning point, so a signal on
-    /// that point emerges at nought hertz and cannot be heard. This offsets the
-    /// output, which is what a beat oscillator does and the reason a receiver
-    /// with an intermediate frequency has one.
-    ///
-    /// Distinct from the pitch under the transceiver section. That one states
-    /// what the transceiver does to its own audio and is a reading; this one is
-    /// a choice about what this application does.
+    /// A keyed passband is symmetric about the tuning point, so a signal on that point emerges at nought hertz and cannot be heard. This offsets the output, which is what a beat oscillator does and the reason a receiver with an intermediate frequency has one.
+    /// Distinct from the pitch under the transceiver section. That one states what the transceiver does to its own audio and is a reading; this one is a choice about what this application does.
     pub cw_pitch_hz: f32,
     /// Edges of the receiver filter, relative to the tuning point.
-    ///
-    /// Separate rather than a centre and a width, because the two edges are not
-    /// symmetric about anything an operator cares about: a single sideband
-    /// signal starts at the carrier and ends where the speech does, and the two
-    /// boundaries are moved for different reasons.
-    ///
-    /// Relative rather than absolute, because that is the only way a passband
-    /// shift can leave the pitch alone. Moving both edges together moves the
-    /// mixer and the detector reference by the same amount, so what survives
-    /// changes and what survives keeps its pitch, which is what a passband
-    /// control does on a receiver with an intermediate frequency.
-    ///
-    /// Distinct from the passband under the spectrum section, which bounds
-    /// where the channel allocator may open a decoder. That one says where to
-    /// look, this one says what reaches the ear.
+    /// Separate rather than a centre and a width, because the two edges are not symmetric about anything an operator cares about: a single sideband signal starts at the carrier and ends where the speech does, and the two boundaries are moved for different reasons.
+    /// Relative rather than absolute, because that is the only way a passband shift can leave the pitch alone. Moving both edges together moves the mixer and the detector reference by the same amount, so what survives changes and what survives keeps its pitch, which is what a passband control does on a receiver with an intermediate frequency.
+    /// Distinct from the passband under the spectrum section, which bounds where the channel allocator may open a decoder. That one says where to look, this one says what reaches the ear.
     pub filter_low_hz: f32,
     pub filter_high_hz: f32,
     /// Treat the two capture channels as the two halves of a complex signal.
-    ///
-    /// A receiver that delivers them gives a spectrum with a distinguishable
-    /// upper and lower half, so the display covers twice the width and the image
-    /// of a signal is suppressed rather than folded onto it.
+    /// A receiver that delivers them gives a spectrum with a distinguishable upper and lower half, so the display covers twice the width and the image of a signal is suppressed rather than folded onto it.
     pub iq_input: bool,
     pub iq_swap: bool,
     /// Amplitude and phase correction between the two channels.
-    ///
-    /// The image rejection of a direct conversion receiver is decided entirely
-    /// by how well the two paths match, and no hardware matches them exactly.
+    /// The image rejection of a direct conversion receiver is decided entirely by how well the two paths match, and no hardware matches them exactly.
     pub iq_gain_db: f32,
     pub iq_phase_deg: f32,
     /// Impulse blanker ahead of the filter, on the whole captured width.
     pub nb_wide: bool,
     pub nb_wide_threshold: f32,
     /// Impulse blanker after the filter, on the demodulated signal.
-    ///
-    /// The two catch different things. A wideband impulse is short and reaches
-    /// every part of the spectrum, so it is removed most cheaply before any
-    /// filter has spread it in time. What survives the filter is spread and no
-    /// longer looks like an impulse there, which is why a second one operating
-    /// on a different time scale is worth having.
+    /// The two catch different things. A wideband impulse is short and reaches every part of the spectrum, so it is removed most cheaply before any filter has spread it in time. What survives the filter is spread and no longer looks like an impulse there, which is why a second one operating on a different time scale is worth having.
     pub nb_narrow: bool,
     pub nb_narrow_threshold: f32,
     pub nr_enabled: bool,
@@ -1435,11 +1185,7 @@ pub struct ReceiverSettings {
     pub notch_hz: f32,
     pub notch_width_hz: f32,
     /// Gain control on the receiver output.
-    ///
-    /// Separate from the one in the monitor section and separate again from the
-    /// decoder path, which has none at all. A gain loop fast enough to be useful
-    /// operates on the same time scale as keying, so it flattens the very
-    /// envelope a keying detector measures.
+    /// Separate from the one in the monitor section and separate again from the decoder path, which has none at all. A gain loop fast enough to be useful operates on the same time scale as keying, so it flattens the very envelope a keying detector measures.
     pub agc_enabled: bool,
     pub agc_attack_ms: f32,
     pub agc_hang_ms: f32,
@@ -1451,20 +1197,13 @@ pub struct ReceiverSettings {
 
 impl ReceiverSettings {
     /// Distance from the tuning point to the middle of the passband.
-    ///
-    /// What the filter mixes away beyond the tuning point, and what the
-    /// detector puts back. Not a frequency an operator reads: it moves with
-    /// either edge, so a readout built on it would drift whenever the width
-    /// changed.
+    /// What the filter mixes away beyond the tuning point, and what the detector puts back. Not a frequency an operator reads: it moves with either edge, so a readout built on it would drift whenever the width changed.
     pub fn relative_centre_hz(&self) -> f32 {
         (self.filter_low_hz + self.filter_high_hz) * 0.5
     }
 
     /// Middle of the passband in the audio that arrives, in hertz.
-    ///
-    /// Where a signal has to be for the receiver to be listening to it. This is
-    /// the target a click brings a signal to, and the centre the monitor
-    /// filter takes in the other mode.
+    /// Where a signal has to be for the receiver to be listening to it. This is the target a click brings a signal to, and the centre the monitor filter takes in the other mode.
     pub fn listen_hz(&self) -> f32 {
         self.tune_hz + self.relative_centre_hz()
     }
@@ -1475,12 +1214,7 @@ impl ReceiverSettings {
     }
 
     /// Frequency the detector shifts its output by, in hertz.
-    ///
-    /// The beat oscillator and nothing else. Stated here rather than derived
-    /// where it is needed, because two places need it and they have to agree:
-    /// the chain applies it, and the display converts a notch frequency back
-    /// through it to decide where the notch is on screen. A second copy of the
-    /// rule is a second place for the picture to disagree with the ear.
+    /// The beat oscillator and nothing else. Stated here rather than derived where it is needed, because two places need it and they have to agree: the chain applies it, and the display converts a notch frequency back through it to decide where the notch is on screen. A second copy of the rule is a second place for the picture to disagree with the ear.
     pub fn detector_offset_hz(&self, complex: bool) -> f32 {
         if complex && self.detector.is_keyed() {
             self.cw_pitch_hz
@@ -1676,17 +1410,11 @@ pub struct AudioSettings {
     pub monitor_width_mode: MonitorWidth,
     /// Width used when the mode is independent, in hertz.
     pub monitor_bandwidth_hz: f32,
-    /// Centre the filter on the focused keying channel rather than on a stated
-    /// frequency. Following is what makes the monitor useful while the tracker
-    /// moves; a stated centre is what makes it usable when nothing is tracked.
+    /// Centre the filter on the focused keying channel rather than on a stated frequency. Following is what makes the monitor useful while the tracker moves; a stated centre is what makes it usable when nothing is tracked.
     pub monitor_follow: bool,
     pub monitor_centre_hz: f32,
     /// Pitch the skimmer monitor brings the selected band down to, in hertz.
-    ///
-    /// The skimmer path translates rather than merely filtering, so a channel is
-    /// heard at the same pitch wherever it sits in the span. Without the
-    /// translation a station three kilohertz from the dial is heard at three
-    /// kilohertz, which is a whistle rather than a signal.
+    /// The skimmer path translates rather than merely filtering, so a channel is heard at the same pitch wherever it sits in the span. Without the translation a station three kilohertz from the dial is heard at three kilohertz, which is a whistle rather than a signal.
     pub monitor_pitch_hz: f32,
     /// Warn in the UI when the capture stream underruns this often.
     pub xrun_warn_per_minute: u32,
@@ -1812,25 +1540,15 @@ pub struct DspSettings {
     pub kaiser_beta: f32,
     pub overlap_percent: u32,
     /// Widen the transform as the display is magnified.
-    ///
-    /// The hop follows the requested line rate and the overlap only bounds it
-    /// from above, so a wider transform raises that bound and leaves the hop
-    /// alone: the waterfall keeps its speed and every line is finer.
+    /// The hop follows the requested line rate and the overlap only bounds it from above, so a wider transform raises that bound and leaves the hop alone: the waterfall keeps its speed and every line is finer.
     pub zoom_resolution: bool,
-    /// Run the spectrum transform in a compute shader.
-    /// pub gpu_fft: bool,
+    /// Run the spectrum transform in a compute shader. pub gpu_fft: bool,
     pub average_frames: u32,
     pub decimation: u32,
     pub passband_low_hz: f32,
     pub passband_high_hz: f32,
-    /// How far either side of the tuning point a channel may be opened, in
-    /// hertz. Nought means the whole captured span.
-    ///
-    /// A quadrature input needs its own bound because the passband above cannot
-    /// serve as one: that setting describes audio from a transceiver, where the
-    /// whole spectrum is three kilohertz wide. Applied to a span of two hundred
-    /// kilohertz it confines the search to a sliver around the dial, and every
-    /// station on the band outside it is invisible to the allocator.
+    /// How far either side of the tuning point a channel may be opened, in hertz. Nought means the whole captured span.
+    /// A quadrature input needs its own bound because the passband above cannot serve as one: that setting describes audio from a transceiver, where the whole spectrum is three kilohertz wide. Applied to a span of two hundred kilohertz it confines the search to a sliver around the dial, and every station on the band outside it is invisible to the allocator.
     pub search_span_hz: f32,
     pub noise_blanker: bool,
     pub noise_blanker_threshold: f32,
@@ -1871,31 +1589,19 @@ impl Default for DspSettings {
 
 impl DspSettings {
     /// Threads the processing path is allowed to use.
-    ///
-    /// Nought derives the count from the processor, which is what an operator
-    /// means by leaving it alone.
-    ///
-    /// The path itself runs on one thread and the reason is arithmetic rather
-    /// than laziness: the transform is a few hundred microseconds at the largest
-    /// size offered, and a full bank of keying detectors is two orders of
-    /// magnitude below the frame budget. A worker there would add a queue and a
-    /// frame of latency to buy nothing. The value is resolved and reported so the
-    /// operator can see what it came to, and it bounds anything added later that
-    /// genuinely is heavy.
+    /// Nought derives the count from the processor, which is what an operator means by leaving it alone.
+    /// The count includes the interface thread, so one means no worker exists and every block is processed where it was read. More spreads the demodulators of a block over a pool while the transform and the waterfall line stay on the interface thread, which owns the renderer.
+    /// The automatic figure leaves two logical processors to the capture and monitor threads, which must never wait behind a decoder, and stops at eight: the pool carries at most one job per demodulator, and past that a thread adds wakeups rather than throughput.
     pub fn resolved_worker_threads(&self) -> u32 {
         if self.worker_threads > 0 {
             return self.worker_threads;
         }
-        std::thread::available_parallelism()
-            .map(|n| n.get() as u32)
-            .unwrap_or(1)
+        let logical = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1);
+        logical.saturating_sub(2).clamp(1, 8)
     }
 
     /// Rate the processing path settles on, after the reduction.
-    ///
-    /// The reduction composes with the stated rate rather than replacing it,
-    /// which is what makes it worth having: halving is a step of a small integer
-    /// and retyping a rate is not.
+    /// The reduction composes with the stated rate rather than replacing it, which is what makes it worth having: halving is a step of a small integer and retyping a rate is not.
     pub fn effective_rate(&self, dsp_sample_rate: u32) -> u32 {
         (dsp_sample_rate / self.decimation.max(1)).max(1000)
     }
@@ -1985,7 +1691,10 @@ impl SectionIo for DspSettings {
         ini.set_f32(s, "agc_attack_ms", self.agc_attack_ms);
         ini.set_f32(s, "agc_release_ms", self.agc_release_ms);
         ini.set_f32(s, "agc_target_db", self.agc_target_db);
-        ini.comment(s, "worker_threads 0 derives the count from the CPU.");
+        ini.comment(s, "worker_threads counts the interface thread. One keeps every block on");
+        ini.comment(s, "it; more spreads the demodulators of a block over a pool while the");
+        ini.comment(s, "transform runs. Nought takes the logical processors less two, eight at");
+        ini.comment(s, "most; the two it leaves are for the capture and monitor threads.");
         ini.set_u32(s, "worker_threads", self.worker_threads);
     }
 }
@@ -2008,10 +1717,7 @@ pub struct WaterfallSettings {
     pub show_grid: bool,
     pub show_labels: bool,
     /// Horizontal lines at round levels, with a scale down the left edge.
-    ///
-    /// The frequency grid says where a signal is; without this one there is no
-    /// way to say how strong it is except by reading a separate meter, which
-    /// answers about the whole passband rather than about the trace.
+    /// The frequency grid says where a signal is; without this one there is no way to say how strong it is except by reading a separate meter, which answers about the whole passband rather than about the trace.
     pub show_level_grid: bool,
     pub show_cursor_readout: bool,
     pub smoothing: f32,
@@ -2021,74 +1727,34 @@ pub struct WaterfallSettings {
     /// Magnification of the visible span, one meaning the whole of it.
     pub zoom: f32,
     /// Centre of the visible span, as a fraction of the whole.
-    ///
-    /// A fraction rather than a frequency: the whole span changes with the
-    /// sample rate and with the quadrature setting, and a stored frequency
-    /// would land somewhere arbitrary after either.
+    /// A fraction rather than a frequency: the whole span changes with the sample rate and with the quadrature setting, and a stored frequency would land somewhere arbitrary after either.
     pub view_centre: f32,
     /// What follows the dial when it moves.
-    ///
-    /// Off leaves the record where it is, so a station changes column while its
-    /// history does not and the vertical stripe an operator reads a transmission
-    /// by is broken at every retune.
-    ///
-    /// Audio shifts the record so the stripe survives, and leaves the view where
-    /// it is. The receiver therefore stays at the same place on screen and the
-    /// panorama travels underneath it, which is what a receiver with a fixed
-    /// intermediate frequency does.
-    ///
-    /// Band shifts the view with it, so the panorama stands still and the
-    /// receiver marker travels across it. That is what a panoramic receiver does,
-    /// where the dial is the tuner centre and the oscillator moves inside the
-    /// captured span. The view stops at the edge of the span, and past that point
-    /// the picture travels again because there is nothing further to show.
+    /// Off leaves the record where it is, so a station changes column while its history does not and the vertical stripe an operator reads a transmission by is broken at every retune.
+    /// Audio shifts the record so the stripe survives, and leaves the view where it is. The receiver therefore stays at the same place on screen and the panorama travels underneath it, which is what a receiver with a fixed intermediate frequency does.
+    /// Band shifts the view with it, so the panorama stands still and the receiver marker travels across it. That is what a panoramic receiver does, where the dial is the tuner centre and the oscillator moves inside the captured span. The view stops at the edge of the span, and past that point the picture travels again because there is nothing further to show.
     pub anchor: AnchorMode,
     /// Columns the history texture holds, nought meaning the transform width.
-    ///
-    /// Below the transform width the picture is coarser than the trace drawn over
-    /// it, which is invisible at full span and obvious under magnification.
-    /// Above it there is nothing further to store. Applied at the next start,
-    /// because the texture cannot be resized without discarding what it holds.
+    /// Below the transform width the picture is coarser than the trace drawn over it, which is invisible at full span and obvious under magnification. Above it there is nothing further to store. Applied at the next start, because the texture cannot be resized without discarding what it holds.
     pub columns: u32,
     /// Interpolate between stored columns rather than showing them as blocks.
-    ///
-    /// Under magnification one stored column covers many pixels. Blocks state
-    /// exactly what was measured and read as coarse; interpolation reads as a
-    /// picture and invents the values between two columns, which on a narrow
-    /// carrier widens it to the width of the interpolation.
+    /// Under magnification one stored column covers many pixels. Blocks state exactly what was measured and read as coarse; interpolation reads as a picture and invents the values between two columns, which on a narrow carrier widens it to the width of the interpolation.
     pub smooth: bool,
     /// Mark known frequencies from the station list.
     pub show_stations: bool,
     /// Overlay the decayed peak hold the channel allocator searches.
-    ///
-    /// The allocator does not look at the live spectrum: a keyed carrier is
-    /// absent from it roughly four frames in ten, so the strongest bin of the
-    /// moment belongs to whoever happens to be transmitting. It searches a
-    /// decayed hold instead, and that surface is what decides where a channel
-    /// opens. Showing it is the only way to answer why a channel appeared on one
-    /// peak and not on another.
+    /// The allocator does not look at the live spectrum: a keyed carrier is absent from it roughly four frames in ten, so the strongest bin of the moment belongs to whoever happens to be transmitting. It searches a decayed hold instead, and that surface is what decides where a channel opens. Showing it is the only way to answer why a channel appeared on one peak and not on another.
     pub show_held_trace: bool,
     /// Mark decoded signal positions on the waterfall.
     pub mark_decoders: bool,
     /// Overlay the long power average.
-    ///
-    /// Noise averages towards its own mean and a steady carrier does not, so a
-    /// tone below the noise of any single frame stands above the noise of a
-    /// hundred. It is the one trace that finds a weak beacon, and it is useless
-    /// for anything that changes: keying averages down by its duty cycle.
+    /// Noise averages towards its own mean and a steady carrier does not, so a tone below the noise of any single frame stands above the noise of a hundred. It is the one trace that finds a weak beacon, and it is useless for anything that changes: keying averages down by its duty cycle.
     pub show_average_trace: bool,
     /// Age of the history down the left edge of the waterfall.
-    ///
-    /// The waterfall says what was received and not when. The line rate is
-    /// known exactly, so this is arithmetic rather than a measurement.
+    /// The waterfall says what was received and not when. The line rate is known exactly, so this is arithmetic rather than a measurement.
     pub time_axis: bool,
     /// Store the history as one channel and map it in the shader.
-    ///
-    /// Quarter of the memory and quarter of the upload bandwidth, and a change
-    /// to the palette, the gamma or the ceiling repaints the whole history
-    /// instead of only the lines drawn after it. Read at startup, because
-    /// switching means a differently formatted texture and the history stored in
-    /// the old one cannot be reinterpreted.
+    /// Quarter of the memory and quarter of the upload bandwidth, and a change to the palette, the gamma or the ceiling repaints the whole history instead of only the lines drawn after it. Read at startup, because switching means a differently formatted texture and the history stored in the old one cannot be reinterpreted.
     pub gpu_palette: bool,
 }
 
@@ -2148,9 +1814,7 @@ impl SectionIo for WaterfallSettings {
             gamma: ini.get_f32_clamped(Self::NAME, "gamma", d.gamma, 0.2, 4.0),
             scroll_lines_per_second: ini.get_f32_clamped(Self::NAME, "scroll_lines_per_second", d.scroll_lines_per_second, 1.0, 200.0),
             history_lines: ini.get_u32_clamped(Self::NAME, "history_lines", d.history_lines, 128, 16384),
-            // A quadrature display reaches below nought, so the stored view has
-            // to be able to name a frequency there. A floor at nought would fold
-            // every recalled view of the lower half onto the middle.
+            // A quadrature display reaches below nought, so the stored view has to be able to name a frequency there. A floor at nought would fold every recalled view of the lower half onto the middle.
             center_hz: ini.get_f32_clamped(Self::NAME, "center_hz", d.center_hz, -24000.0, 24000.0),
             span_hz: ini.get_f32_clamped(Self::NAME, "span_hz", d.span_hz, 100.0, 48000.0),
             show_grid: ini.get_bool(Self::NAME, "show_grid", d.show_grid),
@@ -2322,34 +1986,19 @@ impl SectionIo for MeterSettings {
 pub struct MorseSettings {
     pub enabled: bool,
     pub auto_tone: bool,
-    /// Track the tone inside the detector passband. Independent of auto_tone,
-    /// which chooses which signal to listen to; this keeps the detector centred
-    /// on the signal already chosen.
+    /// Track the tone inside the detector passband. Independent of auto_tone, which chooses which signal to listen to; this keeps the detector centred on the signal already chosen.
     pub afc: bool,
-    /// Radius the click search covers, and the limit the tracking may move from
-    /// the anchor. One value for both: they answer the same question, how far
-    /// from the stated frequency the signal may be.
+    /// Radius the click search covers, and the limit the tracking may move from the anchor. One value for both: they answer the same question, how far from the stated frequency the signal may be.
     pub capture_range_hz: f32,
     pub tone_hz: f32,
     pub filter_bandwidth_hz: f32,
-    /// Decode several carriers at once. With this off the bank holds exactly one
-    /// channel, anchored by tone_hz or by the automatic tracker, which is the
-    /// behaviour of a conventional single signal decoder.
+    /// Decode several carriers at once. With this off the bank holds exactly one channel, anchored by tone_hz or by the automatic tracker, which is the behaviour of a conventional single signal decoder.
     pub multi_channel: bool,
-    /// Upper bound on simultaneously decoded carriers. Each one costs about half
-    /// a million operations per second of audio, so the practical limit is set
-    /// by how much text the operator can read rather than by the processor.
+    /// Upper bound on simultaneously decoded carriers. Each one costs about half a million operations per second of audio, so the practical limit is set by how much text the operator can read rather than by the processor.
     pub max_channels: u32,
-    /// Smallest separation two channels may have. Two peaks closer than this are
-    /// one signal seen twice, most often a carrier and its keying sideband, so
-    /// the weaker one is not given a channel of its own.
+    /// Smallest separation two channels may have. Two peaks closer than this are one signal seen twice, most often a carrier and its keying sideband, so the weaker one is not given a channel of its own.
     pub channel_spacing_hz: f32,
-    /// Confidence a channel needs before its text is printed. This is a keying
-    /// decision, taken per channel from the pattern match rate of that channel
-    /// alone, and it is deliberately not the classifier threshold: the
-    /// classifier answers what the band is carrying, which is a different
-    /// question and a stricter one. Zero prints everything the detector
-    /// assembles, which is what a diagnostic session wants.
+    /// Confidence a channel needs before its text is printed. This is a keying decision, taken per channel from the pattern match rate of that channel alone, and it is deliberately not the classifier threshold: the classifier answers what the band is carrying, which is a different question and a stricter one. Zero prints everything the detector assembles, which is what a diagnostic session wants.
     pub print_threshold: f32,
     pub auto_speed: bool,
     pub wpm: f32,
@@ -2382,9 +2031,7 @@ impl Default for MorseSettings {
             multi_channel: true,
             max_channels: 4,
             channel_spacing_hz: 120.0,
-            // Above what a channel scores before it has produced any pattern the
-            // alphabet could not have held by chance, which is the one state
-            // where the confidence rests on nothing.
+            // Above what a channel scores before it has produced any pattern the alphabet could not have held by chance, which is the one state where the confidence rests on nothing.
             print_threshold: 0.45,
             auto_speed: true,
             wpm: 20.0,
@@ -2392,16 +2039,9 @@ impl Default for MorseSettings {
             wpm_max: 60.0,
             speed_tracking: 0.25,
             adaptive_threshold: true,
-            // A backstop rather than the operating control. The absolute level
-            // of a narrow detector moves with its own width, which the speed
-            // tracker changes by itself, and with the band noise, so a threshold
-            // set against it stops meaning the same thing within an hour. Low
-            // enough here to catch a dead input and nothing else.
+            // A backstop rather than the operating control. The absolute level of a narrow detector moves with its own width, which the speed tracker changes by itself, and with the band noise, so a threshold set against it stops meaning the same thing within an hour. Low enough here to catch a dead input and nothing else.
             squelch_db: -120.0,
-            // The operating control. The level above the noise floor keeps its
-            // meaning whatever the width and the band do, which the absolute one
-            // cannot. Eight decibels is above what the ratio of two percentiles
-            // of the same noise produces and below any signal worth decoding.
+            // The operating control. The level above the noise floor keeps its meaning whatever the width and the band do, which the absolute one cannot. Eight decibels is above what the ratio of two percentiles of the same noise produces and below any signal worth decoding.
             min_snr_db: 8.0,
             char_gap_factor: 2.0,
             word_gap_factor: 5.0,
@@ -2425,8 +2065,7 @@ impl SectionIo for MorseSettings {
             auto_tone: ini.get_bool(Self::NAME, "auto_tone", d.auto_tone),
             afc: ini.get_bool(Self::NAME, "afc", d.afc),
             capture_range_hz: ini.get_f32_clamped(Self::NAME, "capture_range_hz", d.capture_range_hz, 10.0, 500.0),
-            // Two sided, because a quadrature input has a band below the tuning
-            // point and it is half of what the receiver captured.
+            // Two sided, because a quadrature input has a band below the tuning point and it is half of what the receiver captured.
             tone_hz: ini.get_f32_clamped(Self::NAME, "tone_hz", d.tone_hz, -24000.0, 24000.0),
             filter_bandwidth_hz: ini.get_f32_clamped(Self::NAME, "filter_bandwidth_hz", d.filter_bandwidth_hz, 20.0, 1000.0),
             multi_channel: ini.get_bool(Self::NAME, "multi_channel", d.multi_channel),
@@ -2492,7 +2131,9 @@ impl SectionIo for MorseSettings {
         ini.comment(s, "noise floor, which keeps its meaning whatever the two of them do.");
         ini.set_f32(s, "squelch_db", self.squelch_db);
         ini.set_f32(s, "min_snr_db", self.min_snr_db);
-        ini.comment(s, "Gap factors in dot units, used to place letter and word breaks.");
+        ini.comment(s, "Gap factors in dot units. With auto_speed on they place letter and word");
+        ini.comment(s, "breaks only until the gaps of the station itself have been measured,");
+        ini.comment(s, "because a hand does not keep them; with it off they are what is used.");
         ini.set_f32(s, "char_gap_factor", self.char_gap_factor);
         ini.set_f32(s, "word_gap_factor", self.word_gap_factor);
         ini.set_bool(s, "farnsworth_aware", self.farnsworth_aware);
@@ -2609,11 +2250,7 @@ impl SectionIo for RttySettings {
 // ------------------------------------------------------------------ psk
 
 /// Phase shift keying at thirty one and a quarter baud.
-///
-/// The symbol rate is not a setting. The format states it as two thousand over
-/// sixty four and every station on the air derives it the same way, so there is
-/// nothing to choose and nothing to estimate; a control offering it would be a
-/// control that can only be set wrong.
+/// The symbol rate is not a setting. The format states it as two thousand over sixty four and every station on the air derives it the same way, so there is nothing to choose and nothing to estimate; a control offering it would be a control that can only be set wrong.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PskSettings {
     pub enabled: bool,
@@ -2623,17 +2260,11 @@ pub struct PskSettings {
     pub auto_centre: bool,
     pub afc: bool,
     /// Bound on the correction, in hertz.
-    ///
-    /// Capped at a quarter of the symbol rate by the demodulator, which is where
-    /// the phase measurement stops being able to tell a positive error from a
-    /// negative one.
+    /// Capped at a quarter of the symbol rate by the demodulator, which is where the phase measurement stops being able to tell a positive error from a negative one.
     pub afc_range_hz: f32,
     pub squelch_db: f32,
     /// Framing confidence the text needs before it is printed.
-    ///
-    /// The framing accepts any run of bits between two boundaries, so noise
-    /// assembles codes and some of them resolve. The share that resolves is the
-    /// one figure that separates a signal from an empty band.
+    /// The framing accepts any run of bits between two boundaries, so noise assembles codes and some of them resolve. The share that resolves is the one figure that separates a signal from an empty band.
     pub print_threshold: f32,
 }
 
@@ -2646,10 +2277,7 @@ impl Default for PskSettings {
             afc: true,
             afc_range_hz: 7.0,
             squelch_db: -100.0,
-            // High, because the framing is a weak test on its own. The alphabet
-            // holds most of the short patterns it accepts, so noise assembles
-            // codes that resolve at a rate a low threshold would admit, and the
-            // result is a page of punctuation that reads as a receiver fault.
+            // High, because the framing is a weak test on its own. The alphabet holds most of the short patterns it accepts, so noise assembles codes that resolve at a rate a low threshold would admit, and the result is a page of punctuation that reads as a receiver fault.
             print_threshold: 0.8,
         }
     }
@@ -2867,8 +2495,7 @@ pub struct UiSettings {
     pub mono_font_path: String,
     pub font_size_pt: f32,
     pub decode_font_size_pt: f32,
-    /// Coverage curve applied to glyph bitmaps. Values above 1.0 thicken
-    /// light text on a dark background.
+    /// Coverage curve applied to glyph bitmaps. Values above 1.0 thicken light text on a dark background.
     pub text_gamma: f32,
     /// Square side of the glyph atlas texture in pixels.
     pub glyph_atlas_size: u32,
@@ -2889,10 +2516,7 @@ pub struct UiSettings {
     pub side_panel_width: f32,
     pub show_debug_overlay: bool,
     /// Folded state of the band panel.
-    ///
-    /// Stored because a panel occupying a third of the window is part of the
-    /// arrangement an operator made, and losing it on restart means making it
-    /// again.
+    /// Stored because a panel occupying a third of the window is part of the arrangement an operator made, and losing it on restart means making it again.
     pub band_panel_open: bool,
     /// Language code, empty or "en" selects the reference wording.
     pub language: String,
@@ -2906,9 +2530,10 @@ impl Default for UiSettings {
             scale: 1.0,
             font_path: String::new(),
             mono_font_path: String::new(),
-            font_size_pt: 12.0,
+            // Nine points are twelve pixels at ninety six dpi.
+            font_size_pt: 9.0,
             decode_font_size_pt: 14.0,
-            accent_rgb: 0x2F81F7,
+            accent_rgb: 0x4A9EFF,
             vsync: true,
             target_fps: 0,
             window_x: -1,
@@ -2937,7 +2562,7 @@ impl SectionIo for UiSettings {
     fn load(ini: &Ini) -> Self {
         let d = Self::default();
         let accent = {
-            let text = ini.get_string(Self::NAME, "accent_rgb", "2F81F7");
+            let text = ini.get_string(Self::NAME, "accent_rgb", "4A9EFF");
             let cleaned = text.trim().trim_start_matches('#').trim_start_matches("0x");
             match u32::from_str_radix(cleaned, 16) {
                 Ok(v) => v & 0x00FF_FFFF,
@@ -3091,12 +2716,7 @@ pub struct RenderSettings {
     pub max_textures: u32,
     pub log_device_info: bool,
     /// Measure the device side frame time with timestamp queries.
-    ///
-    /// Two commands per frame and a query pool of two entries per frame slot,
-    /// which is negligible beside a few dozen draw commands. Present as a switch
-    /// because a timestamp query is one of the few paths where implementations
-    /// have differed, and because the reading is diagnostic rather than
-    /// operational.
+    /// Two commands per frame and a query pool of two entries per frame slot, which is negligible beside a few dozen draw commands. Present as a switch because a timestamp query is one of the few paths where implementations have differed, and because the reading is diagnostic rather than operational.
     pub gpu_timing: bool,
 }
 
@@ -3264,8 +2884,7 @@ impl Settings {
         }
     }
 
-    /// Serializes into a fresh document. Comments come from the store
-    /// implementations, so the written file is self documenting.
+    /// Serializes into a fresh document. Comments come from the store implementations, so the written file is self documenting.
     pub fn to_ini(&self) -> Ini {
         let mut ini = Ini::new();
         ini.comment("", "RXScope configuration");
@@ -3293,52 +2912,23 @@ impl Settings {
     }
 
     /// True when the receiver chain is in use.
-    ///
-    /// Asked wherever a control is offered, because several of them are not
-    /// merely useless in the other mode but harmful: a gain loop, a noise
-    /// reduction and a narrow filter each destroy something the keying detectors
-    /// depend on. The interface greys them rather than hiding them, so the
-    /// dependency is visible next to the setting that caused it.
+    /// Asked wherever a control is offered, because several of them are not merely useless in the other mode but harmful: a gain loop, a noise reduction and a narrow filter each destroy something the keying detectors depend on. The interface greys them rather than hiding them, so the dependency is visible next to the setting that caused it.
     pub fn sdr_mode(&self) -> bool {
         self.receiver.mode == OperatingMode::Sdr
     }
 
     /// True when the operator stated that the input carries a quadrature pair.
-    ///
-    /// A property of the wiring rather than of what the audio is being used
-    /// for, which is why the operating mode does not appear. A receiver that
-    /// delivers a pair delivers one whether the application is demodulating it
-    /// or watching it, and the spectrum of that pair has two distinguishable
-    /// halves in both cases.
-    ///
-    /// Tying it to the receiver mode is the arrangement this replaces, and it
-    /// produced exactly one visible symptom: in the skimmer the pair was reduced
-    /// to one channel, so the spectrum folded about nought and a station below
-    /// the tuning point was drawn on top of one above it.
-    ///
-    /// What the mode still decides is what the keying detectors are fed. They
-    /// take the channel reduction, so they hear the two halves folded together
-    /// whatever the display shows. That is a limitation of the detectors and not
-    /// a reason to fold the picture as well.
-    ///
-    /// Three things follow from the answer and they must agree, which is why it
-    /// is one question asked in one place. The display is two sided. The lower
-    /// sideband filter sits below nought. And the correspondence to the band
-    /// carries no sideband, because the sign is in the samples.
-    ///
-    /// The device has the last word and states it elsewhere: a mono endpoint
-    /// duplicates its one channel, and a pair of identical channels read as a
-    /// quadrature one is a spectrum symmetric about nought. See the predicate in
-    /// the shell that folds the two answers together.
+    /// A property of the wiring rather than of what the audio is being used for, which is why the operating mode does not appear. A receiver that delivers a pair delivers one whether the application is demodulating it or watching it, and the spectrum of that pair has two distinguishable halves in both cases.
+    /// Tying it to the receiver mode is the arrangement this replaces, and it produced exactly one visible symptom: in the skimmer the pair was reduced to one channel, so the spectrum folded about nought and a station below the tuning point was drawn on top of one above it.
+    /// What the mode still decides is what the keying detectors are fed. They take the channel reduction, so they hear the two halves folded together whatever the display shows. That is a limitation of the detectors and not a reason to fold the picture as well.
+    /// Three things follow from the answer and they must agree, which is why it is one question asked in one place. The display is two sided. The lower sideband filter sits below nought. And the correspondence to the band carries no sideband, because the sign is in the samples.
+    /// The device has the last word and states it elsewhere: a mono endpoint duplicates its one channel, and a pair of identical channels read as a quadrature one is a spectrum symmetric about nought. See the predicate in the shell that folds the two answers together.
     pub fn complex_signal(&self) -> bool {
         self.receiver.iq_input
     }
 
     /// Directory the translation files are read from.
-    ///
-    /// Resolved against the directory of the configuration file rather than the
-    /// working directory, so a shortcut started from anywhere finds the same
-    /// files as a double click on the executable.
+    /// Resolved against the directory of the configuration file rather than the working directory, so a shortcut started from anywhere finds the same files as a double click on the executable.
     pub fn language_dir(&self) -> PathBuf {
         let base = Settings::default_path()
             .parent()

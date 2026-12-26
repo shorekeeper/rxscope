@@ -1,10 +1,5 @@
 //! Five bit teleprinter alphabet.
-//!
-//! The tables are the widely used variant of the international telegraph
-//! alphabet number two: the letters case is standard, the figures case follows
-//! the American teleprinter assignment that amateur traffic uses. The index is
-//! the code value with the first transmitted bit as the least significant one,
-//! which is the order the framing produces.
+//! The tables are the widely used variant of the international telegraph alphabet number two: the letters case is standard, the figures case follows the American teleprinter assignment that amateur traffic uses. The index is the code value with the first transmitted bit as the least significant one, which is the order the framing produces.
 
 /// Control positions that are not printable characters.
 const NUL: char = '\0';
@@ -34,8 +29,7 @@ const CODE_SPACE: u8 = 0x04;
 /// Shift state machine.
 pub struct Ita2 {
     figures: bool,
-    /// Return to the letters case after a space. Standard practice on the bands
-    /// and the only way to recover from a lost letters shift within a word.
+    /// Return to the letters case after a space. Standard practice on the bands and the only way to recover from a lost letters shift within a word.
     pub unshift_on_space: bool,
 }
 
@@ -52,8 +46,7 @@ impl Ita2 {
         self.figures
     }
 
-    /// Decodes one code value. Returns None for the shift codes and for the
-    /// positions that carry no character.
+    /// Decodes one code value. Returns None for the shift codes and for the positions that carry no character.
     pub fn decode(&mut self, code: u8) -> Option<char> {
         let code = code & 0x1F;
         match code {
@@ -87,9 +80,7 @@ impl Ita2 {
     }
 }
 
-/// Decodes a value from a link that carries plain character codes rather than
-/// the five bit alphabet. The high bit is dropped because a seven bit link with
-/// a parity bit in the eighth position is the common case.
+/// Decodes a value from a link that carries plain character codes rather than the five bit alphabet. The high bit is dropped because a seven bit link with a parity bit in the eighth position is the common case.
 pub fn decode_ascii(code: u8, data_bits: usize) -> Option<char> {
     let value = if data_bits >= 8 { code } else { code & 0x7F };
     match value {

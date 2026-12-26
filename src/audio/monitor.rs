@@ -1,62 +1,17 @@
 //! Headphone monitor.
-//!
-//! A second path out of the capture chain, taken at the decoder rate so the
-//! operator hears exactly the samples the detectors are working on. It has no
-//! influence over decoding whatsoever, and that separation is the point: the
-//! processing an ear wants is precisely the processing a keying detector must
-//! not have.
-//!
-//! The two paths are joined only by a lock free queue. The capture thread
-//! writes and never waits; the monitor thread reads and fills any shortfall
-//! with silence. A monitor that stalls therefore costs a gap in the headphones
-//! and nothing else, which is the correct ranking: the recording is the
-//! product, the listening is a convenience.
-//!
-//! ## Two arrangements, chosen by the operating mode
-//!
-//! In the skimmer mode the monitor is a receiver in miniature. It is not a
-//! plain bandpass: a bandpass leaves a channel at whatever audio frequency it
-//! happens to occupy, so a station three kilohertz from the dial is heard at
-//! three kilohertz, which is a whistle rather than a signal. The chain here
-//! forms a complex signal, filters the chosen channel to baseband with a
-//! complex bandpass, and puts what survived back at a fixed pitch. The channel
-//! then sounds the same wherever it sits in the span, and following the tracker
-//! moves the mixer rather than the pitch.
-//!
-//! Where the complex signal comes from depends on the input. A quadrature pair
-//! is already one, and using it directly is what makes the half below the tuning
-//! point reachable: reducing the pair first would fold the spectrum about
-//! nought, so a station ten kilohertz below the dial would be heard as the one
-//! ten kilohertz above it, superimposed. A single channel carries no such
-//! distinction, so a Hilbert transform supplies the quadrature part and the
-//! result covers the positive half alone, which is all there was.
-//!
-//! In the receiver mode the receiver chain is the listening path. Its filter,
-//! its detector and its gain loop replace everything here, so the controls that
-//! belong to the narrow filter are dead: leaving them live would let a filter
-//! follow the keying tracker while the operator works a voice signal, which
-//! reproduces the tracker in the headphones as a tone sweeping up the band.
-//!
-//! ## Why the chain lives on this thread
-//!
-//! It has exactly one consumer. Running it on the interface thread would mean
-//! a queue between it and the only thing that uses it, plus a frame of latency
-//! on a path an operator is listening through while turning a dial. The
-//! settings reach it through a slot carrying a version, read once per block
-//! rather than per sample.
-//!
+//! A second path out of the capture chain, taken at the decoder rate, so the operator hears the samples the detectors work on. It does not feed the decoders.
+//! Coupling: one lock free queue. The capture thread writes and never waits; the monitor thread reads and fills a shortfall with silence. A stalled monitor costs a gap in the headphones only.
+//! Skimmer mode: the chain forms a complex signal, filters the chosen channel to baseband with a complex bandpass, and puts the result back at a fixed pitch. A plain bandpass would leave a station three kilohertz from the dial at three kilohertz. The channel sounds the same anywhere in the span, and following the tracker moves the mixer, not the pitch.
+//! Source of the complex signal: a quadrature pair is used directly, which keeps the half below the tuning point separate; reducing it first would fold that half onto the one above. A single channel gets its quadrature part from a Hilbert transform and covers the positive half only.
+//! Receiver mode: the receiver chain is the listening path. Its filter, detector and gain loop replace the stages here, and the controls of the narrow filter have no effect.
+//! Thread: the chain runs here because it has one consumer; on the interface thread it would need a queue and add a frame of latency. Settings arrive through a versioned slot read once per block.
 //! Chain, in order:
 //!   queue at the decoder rate
 //!   receiver chain, or translation to a fixed pitch and gain control
 //!   rate conversion to the device rate, with drift correction
 //!   operator volume
 //!   interleave to the device channel count
-//!
-//! Clock drift between the capture device and the render device is corrected by
-//! trimming the conversion ratio rather than by resynchronizing. The two are
-//! independent crystals, a hundred parts per million apart is ordinary, and a
-//! resynchronization is an audible discontinuity every few minutes. A trim of
-//! the same magnitude is inaudible and removes the accumulation entirely.
+//! Clock drift between the capture and the render device is corrected by trimming the conversion ratio. A resynchronization would be an audible discontinuity every few minutes; a trim of a hundred parts per million is inaudible.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -77,29 +32,18 @@ use crate::platform::win32::com::*;
 use crate::platform::win32::{sleep_ms, wide};
 
 /// Nominal fill of the tap queue, as a fraction of its capacity.
-///
-/// The drift loop holds the queue here. Halfway is the only choice that leaves
-/// equal room in both directions, which matters because the sign of the drift
-/// is not known in advance and may differ between two runs on the same
-/// hardware.
+/// The drift loop holds the queue here. Half leaves equal room in both directions; the sign of the drift is not known in advance.
 const TARGET_FILL: f32 = 0.5;
 
 /// Correction applied per pass, in parts per million per unit of fill error.
-///
-/// Deliberately weak. The queue absorbs short term jitter on its own, and a
-/// loop fast enough to chase that jitter would modulate the pitch at the jitter
-/// rate, which is audible where a slow constant offset is not.
+/// Weak: the queue absorbs short term jitter, and a loop fast enough to follow it would modulate the pitch at the jitter rate.
 const DRIFT_GAIN: f32 = 400.0;
 
 /// Ceiling on the accumulated correction.
 const DRIFT_LIMIT: f32 = 500.0;
 
 /// Bounds on the pitch the skimmer monitor brings a channel down to.
-///
-/// Below two hundred hertz a small headphone reproduces nothing, and above
-/// fifteen hundred a long session is tiring. The same range the beat oscillator
-/// of the receiver chain offers, so an operator who moves between the two modes
-/// is choosing from one set of values.
+/// Below two hundred hertz a small headphone reproduces nothing, and above fifteen hundred a long session is tiring. The same range the beat oscillator of the receiver chain offers, so an operator who moves between the two modes is choosing from one set of values.
 const PITCH_MIN_HZ: f32 = 200.0;
 const PITCH_MAX_HZ: f32 = 1500.0;
 
@@ -109,15 +53,10 @@ const POLL_DIVISOR: u32 = 4;
 // ------------------------------------------------------- receiver settings
 
 /// Settings of the receiver chain, handed across the thread boundary.
-///
-/// A lock rather than a set of atomics, because the chain reads them as a group
-/// and a torn read would mean a filter planned from one edge of the old pair
-/// and one of the new. The lock is taken once per block and only when the
-/// version says something changed, so it never appears on the sample path.
+/// A lock rather than a set of atomics, because the chain reads them as a group and a torn read would mean a filter planned from one edge of the old pair and one of the new. The lock is taken once per block and only when the version says something changed, so it never appears on the sample path.
 pub struct SharedReceiver {
     settings: Mutex<ReceiverSettings>,
-    /// Raised on every write. The reader compares rather than locking, so an
-    /// unchanged configuration costs one atomic load per block.
+    /// Raised on every write. The reader compares rather than locking, so an unchanged configuration costs one atomic load per block.
     version: AtomicU64,
     /// True while the receiver mode is in force.
     active: AtomicBool,
@@ -136,9 +75,7 @@ impl SharedReceiver {
     pub fn publish(&self, settings: &ReceiverSettings, active: bool) {
         self.active.store(active, Ordering::Release);
         let mut held = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        // Compared field by field through the derived equality rather than by a
-        // fingerprint: the structure is a few dozen bytes and a fingerprint
-        // would be one more thing to keep in step with the fields.
+        // Compared field by field through the derived equality rather than by a fingerprint: the structure is a few dozen bytes and a fingerprint would be one more thing to keep in step with the fields.
         if *held != *settings {
             *held = settings.clone();
             self.version.fetch_add(1, Ordering::Release);
@@ -171,10 +108,7 @@ struct Shared {
     filter: AtomicBool,
     agc: AtomicBool,
     /// True when the tap carries a quadrature pair.
-    ///
-    /// Held apart from the receiver settings, because it is a property of the
-    /// wiring and of the device rather than of the receiver: a mono endpoint
-    /// duplicates its one channel whatever the setting says.
+    /// Held apart from the receiver settings, because it is a property of the wiring and of the device rather than of the receiver: a mono endpoint duplicates its one channel whatever the setting says.
     source_complex: AtomicBool,
     /// Channel reduction applied when the pair is not a quadrature one.
     channel_mode: AtomicU32,
@@ -331,11 +265,8 @@ impl MonitorStream {
         Shared::store(&self.shared.volume_bits, value.clamp(0.0, 1.0));
     }
 
-    /// Centre and width of the listening filter, in hertz. Skimmer arrangement
-    /// only; the receiver chain takes its edges from the shared settings.
-    ///
-    /// The centre may be negative, which on a quadrature input is a real
-    /// position below the tuning point rather than a mirror of one above it.
+    /// Centre and width of the listening filter, in hertz. Skimmer arrangement only; the receiver chain takes its edges from the shared settings.
+    /// The centre may be negative, which on a quadrature input is a real position below the tuning point rather than a mirror of one above it.
     pub fn set_passband(&self, centre_hz: f32, bandwidth_hz: f32) {
         Shared::store(&self.shared.centre_bits, centre_hz);
         Shared::store(&self.shared.bandwidth_bits, bandwidth_hz);
@@ -484,9 +415,7 @@ fn run(
     }
     let (rate, channels, format, frame_bytes) = unsafe { parse_format(mix.0)? };
 
-    // Shared mode only. Exclusive mode would take the endpoint away from every
-    // other application, which for a monitor is the wrong trade in every case:
-    // the operator is listening, not measuring.
+    // Shared mode only. Exclusive mode would take the endpoint away from every other application, which for a monitor is the wrong trade in every case: the operator is listening, not measuring.
     let duration: REFERENCE_TIME = (cfg.period_ms.max(5) as i64) * 10_000;
     unsafe {
         let c = client.as_raw();
@@ -529,11 +458,7 @@ fn run(
     shared.device_rate.store(rate, Ordering::Relaxed);
     shared.channels.store(channels as u32, Ordering::Relaxed);
 
-    // Skimmer listening path, a receiver in miniature. The complex signal
-    // removes the image a real mixer would fold onto the channel, the complex
-    // bandpass isolates it at baseband, and the beat oscillator puts it back at
-    // a fixed pitch. The three together are what makes a channel sound the same
-    // wherever it sits in the span, on either side of the tuning point.
+    // Skimmer listening path, a receiver in miniature. The complex signal removes the image a real mixer would fold onto the channel, the complex bandpass isolates it at baseband, and the beat oscillator puts it back at a fixed pitch. The three together are what makes a channel sound the same wherever it sits in the span, on either side of the tuning point.
     let mut front = IqFront::new();
     front.configure(false, false, 0.0, 0.0);
     let mut narrow = Bandpass::new(cfg.source_rate);
@@ -542,15 +467,11 @@ fn run(
     let mut agc = Agc::new(cfg.agc, cfg.source_rate);
     let mut resampler = Resampler::new(cfg.source_rate, rate);
 
-    // The chain is built on the first block that needs it rather than here, so
-    // a monitor started in the skimmer mode does not plan a filter it will
-    // never evaluate.
+    // The chain is built on the first block that needs it rather than here, so a monitor started in the skimmer mode does not plan a filter it will never evaluate.
     let mut chain: Option<ReceiverChain> = None;
     let mut chain_version = 0u64;
 
-    // Quadrature correction, refreshed only when the settings move. The front
-    // end applies it in both modes, so a session that switches between them
-    // hears the same image rejection either way.
+    // Quadrature correction, refreshed only when the settings move. The front end applies it in both modes, so a session that switches between them hears the same image rejection either way.
     let mut iq_version = 0u64;
     let mut iq_swap = false;
     let mut iq_gain_db = 0.0f32;
@@ -570,8 +491,7 @@ fn run(
     let mut drift = 0.0f32;
     let mut fill_avg = TARGET_FILL;
 
-    // The buffer is primed with silence so the first real block does not have
-    // to arrive within one period of the start.
+    // The buffer is primed with silence so the first real block does not have to arrive within one period of the start.
     unsafe {
         let r = render.as_raw();
         let mut data: *mut u8 = std::ptr::null_mut();
@@ -618,9 +538,7 @@ fn run(
             continue;
         }
 
-        // Drift correction. The queue depth is the only observable that reveals
-        // the difference between the two device clocks, and it is noisy, so it
-        // is smoothed before it reaches the loop.
+        // Drift correction. The queue depth is the only observable that reveals the difference between the two device clocks, and it is noisy, so it is smoothed before it reaches the loop.
         let pending = source.len() as f32 / capacity;
         fill_avg += 0.02 * (pending - fill_avg);
         drift = (drift + (fill_avg - TARGET_FILL) * DRIFT_GAIN * 0.01)
@@ -656,8 +574,7 @@ fn run(
                 built.reset();
                 chain = Some(built);
                 chain_version = version;
-                // The skimmer path is cleared on the way out, so switching back
-                // does not release whatever was left in its delay lines.
+                // The skimmer path is cleared on the way out, so switching back does not release whatever was left in its delay lines.
                 narrow.reset();
                 beat.reset();
                 agc.reset();
@@ -677,9 +594,7 @@ fn run(
             crate::log_info!("monitor", "receiver chain released");
         }
 
-        // The front end supplies the quadrature part on a single channel input
-        // and applies the correction on a pair. Reconfiguring it is cheap and it
-        // clears its own delay line only when the arrangement really changed.
+        // The front end supplies the quadrature part on a single channel input and applies the correction on a pair. Reconfiguring it is cheap and it clears its own delay line only when the arrangement really changed.
         if source_complex != front_complex {
             front_complex = source_complex;
             crate::log_info!(
@@ -698,31 +613,21 @@ fn run(
 
         if !receiver_mode {
             if use_filter {
-                // The band is stated symmetrically about the channel, so the
-                // filter mixes exactly that channel to baseband whichever side
-                // of the tuning point it sits on, and the only offset the
-                // detector has to put back is the pitch.
+                // The band is stated symmetrically about the channel, so the filter mixes exactly that channel to baseband whichever side of the tuning point it sits on, and the only offset the detector has to put back is the pitch.
                 narrow.set_band(centre, -bandwidth * 0.5, bandwidth * 0.5);
 
-                // A real output has its own mirror at nought, so the band is
-                // never placed across it: below the pitch the lower half would
-                // fold onto the upper one. A narrow channel keeps the stated
-                // pitch, and a wide one is pushed up until its lower edge
-                // reaches nought.
+                // A real output has its own mirror at nought, so the band is never placed across it: below the pitch the lower half would fold onto the upper one. A narrow channel keeps the stated pitch, and a wide one is pushed up until its lower edge reaches nought.
                 let offset = pitch.max(bandwidth * 0.5);
                 beat.configure(Detector::Cw, narrow.rel_centre_hz() + offset);
             } else {
-                // Held clear so switching the filter back on does not release a
-                // burst of whatever was left in the delay lines.
+                // Held clear so switching the filter back on does not release a burst of whatever was left in the delay lines.
                 front.reset();
                 narrow.reset();
                 beat.reset();
             }
         }
 
-        // Produce until the device request is covered. A queue that runs dry
-        // contributes silence rather than stalling the loop: the render buffer
-        // has to be handed back on time whatever happened upstream.
+        // Produce until the device request is covered. A queue that runs dry contributes silence rather than stalling the loop: the render buffer has to be handed back on time whatever happened upstream.
         let mode = match shared.channel_mode.load(Ordering::Relaxed) {
             1 => ChannelMode::Right,
             2 => ChannelMode::Mix,
@@ -736,9 +641,7 @@ fn run(
                 let missing = wanted - ready.len();
                 ready.resize(ready.len() + missing, 0.0);
                 shared.underruns.fetch_add(1, Ordering::Relaxed);
-                // The state is cleared as well: resuming with a gain raised
-                // against silence would deliver the first real block at full
-                // amplification.
+                // The state is cleared as well: resuming with a gain raised against silence would deliver the first real block at full amplification.
                 front.reset();
                 narrow.reset();
                 beat.reset();
@@ -752,10 +655,7 @@ fn run(
 
             match chain.as_mut() {
                 Some(c) => {
-                    // The chain is handed the pair as it is when the input is a
-                    // quadrature one, and the reduction with a silent second
-                    // slot otherwise. The front end reads the two cases apart by
-                    // its own configuration, so nothing here has to.
+                    // The chain is handed the pair as it is when the input is a quadrature one, and the reduction with a silent second slot otherwise. The front end reads the two cases apart by its own configuration, so nothing here has to.
                     if iq {
                         c.process(frames, &mut chain_out);
                     } else {
@@ -763,8 +663,7 @@ fn run(
                         for &pair in frames {
                             mono.push(Converter::reduce(mode, pair));
                         }
-                        // Rebuilt as pairs with a silent quadrature slot, which
-                        // is what a real input is.
+                        // Rebuilt as pairs with a silent quadrature slot, which is what a real input is.
                         let paired: Vec<[f32; 2]> =
                             mono.iter().map(|&v| [v, 0.0]).collect();
                         c.process(&paired, &mut chain_out);
@@ -788,10 +687,7 @@ fn run(
                             mono.push(Converter::reduce(mode, pair));
                             continue;
                         }
-                        // The pair when it carries one, the reduction otherwise.
-                        // Reducing a quadrature pair first would fold the
-                        // spectrum about nought and the half below the tuning
-                        // point would be heard as its mirror above it.
+                        // The pair when it carries one, the reduction otherwise. Reducing a quadrature pair first would fold the spectrum about nought and the half below the tuning point would be heard as its mirror above it.
                         let z = if source_complex {
                             front.sample(pair[0], pair[1])
                         } else {
@@ -859,8 +755,7 @@ unsafe fn write_frames(
 ) {
     let sample_bytes = format.bytes();
     for (i, &value) in src.iter().enumerate() {
-        // Clipped rather than wrapped: an overload has to sound like an
-        // overload and not like noise.
+        // Clipped rather than wrapped: an overload has to sound like an overload and not like noise.
         let v = (value * volume).clamp(-1.0, 1.0);
         let base = i * frame_bytes;
         for c in 0..channels {
@@ -942,18 +837,13 @@ unsafe fn parse_format(wf: *const WAVEFORMATEX) -> Result<(u32, usize, SampleFor
 }
 
 /// Linear gain from a volume control position.
-///
-/// The position is squared rather than used directly. A linear position sounds
-/// as though almost all of the change happens in the bottom quarter of the
-/// travel, because loudness follows roughly the square of amplitude; squaring
-/// spreads the useful range across the whole control.
+/// The position is squared rather than used directly. A linear position sounds as though almost all of the change happens in the bottom quarter of the travel, because loudness follows roughly the square of amplitude; squaring spreads the useful range across the whole control.
 pub fn volume_gain(position: f32) -> f32 {
     let p = position.clamp(0.0, 1.0);
     p * p
 }
 
-/// Present so the decibel helper stays reachable from the monitor path, which
-/// is where a gain expressed in decibels is meaningful.
+/// Present so the decibel helper stays reachable from the monitor path, which is where a gain expressed in decibels is meaningful.
 pub fn gain_from_db(db: f32) -> f32 {
     db_to_linear(db)
 }

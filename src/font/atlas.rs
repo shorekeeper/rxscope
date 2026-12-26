@@ -1,13 +1,6 @@
 //! Single channel glyph atlas with shelf packing.
-//!
-//! Shelf packing keeps rows of a fixed height and appends glyphs left to
-//! right. It wastes some vertical space compared to a full bin packer but the
-//! insert is constant time and the layout never has to be rebuilt, which
-//! matters because a rebuild would invalidate every cached texture coordinate.
-//!
-//! Uploads are tracked as a range of full rows. Full rows make the staging
-//! copy a contiguous slice of the backing buffer, so no repacking is needed
-//! before handing the data to the renderer.
+//! Shelf packing keeps rows of a fixed height and appends glyphs left to right. It wastes some vertical space compared to a full bin packer but the insert is constant time and the layout never has to be rebuilt, which matters because a rebuild would invalidate every cached texture coordinate.
+//! Uploads are tracked as a range of full rows. Full rows make the staging copy a contiguous slice of the backing buffer, so no repacking is needed before handing the data to the renderer.
 
 pub struct Atlas {
     pub width: u32,
@@ -45,17 +38,14 @@ impl Atlas {
         &self.pixels
     }
 
-    /// Reserves a rectangle and returns its top left corner.
-    /// Returns None when the atlas is full.
+    /// Reserves a rectangle and returns its top left corner. Returns None when the atlas is full.
     pub fn insert(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
         if w == 0 || h == 0 || w > self.width || h > self.height {
             return None;
         }
 
         for shelf in self.shelves.iter_mut() {
-            // Reuse a shelf only when the glyph is not far shorter than the
-            // shelf height, otherwise a tall shelf fills up with small glyphs
-            // and the wasted band never gets reclaimed.
+            // Reuse a shelf only when the glyph is not far shorter than the shelf height, otherwise a tall shelf fills up with small glyphs and the wasted band never gets reclaimed.
             let fits_height = h <= shelf.height && h * 4 >= shelf.height * 3;
             if fits_height && shelf.x + w <= self.width {
                 let position = (shelf.x, shelf.y);
@@ -72,8 +62,7 @@ impl Atlas {
         Some((0, y))
     }
 
-    /// Copies a tightly packed glyph bitmap into the backing buffer and marks
-    /// the affected rows for upload.
+    /// Copies a tightly packed glyph bitmap into the backing buffer and marks the affected rows for upload.
     pub fn write(&mut self, x: u32, y: u32, w: u32, h: u32, data: &[u8]) {
         let width = self.width as usize;
         for row in 0..h {
@@ -88,8 +77,7 @@ impl Atlas {
         self.dirty_y1 = self.dirty_y1.max(y + h);
     }
 
-    /// Returns the pending row range and clears the dirty marker.
-    /// The tuple is the first row, the row count and the pixel data.
+    /// Returns the pending row range and clears the dirty marker. The tuple is the first row, the row count and the pixel data.
     pub fn take_dirty(&mut self) -> Option<(u32, u32, &[u8])> {
         if self.dirty_y1 <= self.dirty_y0 {
             return None;

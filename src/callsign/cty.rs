@@ -1,40 +1,13 @@
 //! Prefix database.
-//!
-//! Reads the country file the contest community maintains, which is the one
-//! offline source that answers what a call sign is worth knowing about during
-//! reception: the country, the two zone systems and the continent. Everything
-//! else a lookup service offers, the address and the operator name, is read
-//! after the contact rather than during it, and belongs in a log program.
-//!
-//! ## Why offline
-//!
-//! An online service fails exactly when it is needed. A contest, a portable
-//! operation, a weak link: those are the sessions where an unresolved call
-//! matters, and they are the sessions where a request does not complete. The
-//! file is half a megabyte, is revised quarterly, and answers in microseconds.
-//!
-//! ## Format
-//!
-//! One record per country, a header line of eight colon separated fields
-//! followed by a comma separated prefix list terminated by a semicolon:
-//!
+//! Reads the country file the contest community maintains, which is the one offline source that answers what a call sign is worth knowing about during reception: the country, the two zone systems and the continent. Everything else a lookup service offers, the address and the operator name, is read after the contact rather than during it, and belongs in a log program.
+//! Offline: An online service fails exactly when it is needed. A contest, a portable operation, a weak link: those are the sessions where an unresolved call matters, and they are the sessions where a request does not complete. The file is half a megabyte, is revised quarterly, and answers in microseconds.
+//! Format: One record per country, a header line of eight colon separated fields followed by a comma separated prefix list terminated by a semicolon:
 //! ```text
 //! Fed. Republic of Germany:  14:  28:  EU:   51.00:   -10.00:    -1.0:  DL:
 //!     DA,DB,DC,=DL1ABC,DL0(15)[18];
 //! ```
-//!
-//! An entry beginning with an equals sign is a whole call rather than a prefix,
-//! which is how a station operating from somewhere other than its own country
-//! is handled. Parentheses override the CQ zone, brackets the ITU zone, and the
-//! remaining bracket forms carry coordinates and a time offset that nothing
-//! here reads.
-//!
-//! ## Lookup
-//!
-//! Exact matches first, then the longest prefix. Longest rather than first,
-//! because the file lists both broad and narrow prefixes for the same country
-//! and the narrow one is the one that carries the zone override: resolving `EA8`
-//! through `EA` would report mainland Spain for the Canary Islands.
+//! An entry beginning with an equals sign is a whole call rather than a prefix, which is how a station operating from somewhere other than its own country is handled. Parentheses override the CQ zone, brackets the ITU zone, and the remaining bracket forms carry coordinates and a time offset that nothing here reads.
+//! Lookup: Exact matches first, then the longest prefix. Longest rather than first, because the file lists both broad and narrow prefixes for the same country and the narrow one is the one that carries the zone override: resolving `EA8` through `EA` would report mainland Spain for the Canary Islands.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -103,10 +76,7 @@ impl Prefixes {
     }
 
     /// Reads a country file.
-    ///
-    /// A malformed record is skipped rather than fatal. The file is edited by
-    /// hand by whoever publishes it and a single bad line is not a reason to
-    /// resolve nothing at all.
+    /// A malformed record is skipped rather than fatal. The file is edited by hand by whoever publishes it and a single bad line is not a reason to resolve nothing at all.
     pub fn load(path: &Path) -> Prefixes {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -117,9 +87,7 @@ impl Prefixes {
         };
 
         let mut out = Prefixes::empty();
-        // A record spans several lines, so the whole thing is accumulated and
-        // then split on the terminator: the line breaks inside a prefix list
-        // carry no meaning and are only there to keep the file readable.
+        // A record spans several lines, so the whole thing is accumulated and then split on the terminator: the line breaks inside a prefix list carry no meaning and are only there to keep the file readable.
         let mut record = String::with_capacity(512);
         let mut skipped = 0usize;
 
@@ -151,9 +119,7 @@ impl Prefixes {
     }
 
     fn parse_record(&mut self, record: &str) -> bool {
-        // The header ends at the eighth colon and the prefix list follows it.
-        // Counting rather than splitting on the whole string, because a country
-        // name may itself hold a colon.
+        // The header ends at the eighth colon and the prefix list follows it. Counting rather than splitting on the whole string, because a country name may itself hold a colon.
         let mut colons = 0usize;
         let mut split = None;
         for (at, ch) in record.char_indices() {
@@ -207,9 +173,7 @@ impl Prefixes {
         let mut key = String::with_capacity(body.len());
         let mut cq_zone = 0u8;
         let mut itu_zone = 0u8;
-        // The overrides are read as they are met and the coordinate and offset
-        // forms are consumed and discarded, because a bracket left in the key
-        // would make it match nothing.
+        // The overrides are read as they are met and the coordinate and offset forms are consumed and discarded, because a bracket left in the key would make it match nothing.
         let mut number = String::new();
         let mut inside: Option<char> = None;
 
@@ -255,16 +219,13 @@ impl Prefixes {
             self.by_call.insert(key, alias);
         } else {
             self.longest = self.longest.max(key.len());
-            // Later duplicates win. The published file holds a few, and the
-            // last one is the correction.
+            // Later duplicates win. The published file holds a few, and the last one is the correction.
             self.by_prefix.insert(key, alias);
         }
     }
 
     /// Resolves a call or a prefix.
-    ///
-    /// The key must already be upper case and free of qualifiers, which is what
-    /// the extractor hands over.
+    /// The key must already be upper case and free of qualifiers, which is what the extractor hands over.
     pub fn resolve(&self, key: &str) -> Option<Resolved> {
         if self.entries.is_empty() || key.is_empty() {
             return None;
@@ -273,9 +234,7 @@ impl Prefixes {
         let alias = match self.by_call.get(key) {
             Some(a) => *a,
             None => {
-                // Longest prefix. Starting from the whole key rather than from
-                // the longest prefix in the file, so a key shorter than that
-                // costs fewer probes than it otherwise would.
+                // Longest prefix. Starting from the whole key rather than from the longest prefix in the file, so a key shorter than that costs fewer probes than it otherwise would.
                 let mut alias = None;
                 let mut len = key.len().min(self.longest);
                 while len > 0 {
@@ -320,9 +279,7 @@ mod tests {
 
     #[test]
     fn a_longer_prefix_wins() {
-        // The whole reason the lookup walks down from the full key: mainland
-        // Spain and the Canary Islands share the leading letters, and the
-        // shorter match would report the wrong continent.
+        // The whole reason the lookup walks down from the full key: mainland Spain and the Canary Islands share the leading letters, and the shorter match would report the wrong continent.
         let p = sample();
         assert_eq!(p.resolve("EA8AB").unwrap().name, "Canary Islands");
         assert_eq!(p.resolve("EA1AB").unwrap().name, "Spain");

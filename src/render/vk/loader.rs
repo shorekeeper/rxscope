@@ -1,23 +1,8 @@
 //! Entry point resolution.
-//!
 //! Three tables, matching the three dispatch levels of the API.
-//!
-//! `Entry` holds the four functions the loader answers with a null instance,
-//! and is obtained from the loader library itself. `InstanceFns` holds
-//! everything that takes an instance or a physical device. `DeviceFns` holds
-//! everything that takes a device, a queue or a command buffer.
-//!
-//! Device level functions are resolved through `vkGetDeviceProcAddr` rather
-//! than `vkGetInstanceProcAddr`. The instance form is permitted and returns a
-//! trampoline that reads the dispatch table on every call to decide which
-//! driver to forward to; the device form returns the driver entry point
-//! directly. On the command recording path that indirection is paid a dozen
-//! times per draw command.
-//!
-//! The library is never unloaded. A driver may keep thread local state and
-//! background threads alive behind the loader, and unloading it at process exit
-//! risks tearing that down while it is still in use, for no benefit: the
-//! process is ending anyway.
+//! `Entry` holds the four functions the loader answers with a null instance, and is obtained from the loader library itself. `InstanceFns` holds everything that takes an instance or a physical device. `DeviceFns` holds everything that takes a device, a queue or a command buffer.
+//! Device level functions are resolved through `vkGetDeviceProcAddr` rather than `vkGetInstanceProcAddr`. The instance form is permitted and returns a trampoline that reads the dispatch table on every call to decide which driver to forward to; the device form returns the driver entry point directly. On the command recording path that indirection is paid a dozen times per draw command.
+//! The library is never unloaded. A driver may keep thread local state and background threads alive behind the loader, and unloading it at process exit risks tearing that down while it is still in use, for no benefit: the process is ending anyway.
 
 use std::ffi::{c_char, c_void};
 
@@ -33,12 +18,7 @@ pub type PFN_vkGetDeviceProcAddr =
     unsafe extern "system" fn(VkDevice, *const c_char) -> PFN_vkVoidFunction;
 
 /// Resolves a name and transmutes it into the declared signature.
-///
-/// A missing name is an error rather than an option: every entry point loaded
-/// through this macro belongs either to the core API or to an extension whose
-/// presence was checked beforehand, so absence means the loader and the driver
-/// disagree about what was enabled, and continuing would call through a null
-/// pointer.
+/// A missing name is an error rather than an option: every entry point loaded through this macro belongs either to the core API or to an extension whose presence was checked beforehand, so absence means the loader and the driver disagree about what was enabled, and continuing would call through a null pointer.
 macro_rules! load {
     ($get:expr, $handle:expr, $name:literal) => {{
         let raw = $get($handle, concat!($name, "\0").as_ptr() as *const c_char);
@@ -76,8 +56,7 @@ pub struct Entry {
     ) -> VkResult,
     pub enumerate_instance_layer_properties:
         unsafe extern "system" fn(*mut u32, *mut VkLayerProperties) -> VkResult,
-    /// Added in version 1.1, so a loader that predates it has no such symbol
-    /// and the absence itself reports the version.
+    /// Added in version 1.1, so a loader that predates it has no such symbol and the absence itself reports the version.
     pub enumerate_instance_version: Option<unsafe extern "system" fn(*mut u32) -> VkResult>,
     library: HMODULE,
 }
@@ -210,10 +189,7 @@ pub struct InstanceFns {
 
 impl InstanceFns {
     /// Resolves the instance level table.
-    ///
-    /// Safety: the handle must be a live instance created through the same
-    /// entry, and the debug flag must reflect whether the extension was named
-    /// in the create info.
+    /// Safety: the handle must be a live instance created through the same entry, and the debug flag must reflect whether the extension was named in the create info.
     pub unsafe fn load(entry: &Entry, instance: VkInstance, debug: bool) -> Result<InstanceFns> {
         let get = entry.get_instance_proc_addr;
         Ok(InstanceFns {
@@ -584,9 +560,7 @@ pub struct DeviceFns {
 
 impl DeviceFns {
     /// Resolves the device level table.
-    ///
-    /// Safety: the handle must be a live device created from the same instance,
-    /// and the swapchain extension must have been enabled at creation.
+    /// Safety: the handle must be a live device created from the same instance, and the swapchain extension must have been enabled at creation.
     pub unsafe fn load(instance: &InstanceFns, device: VkDevice) -> Result<DeviceFns> {
         let get = instance.get_device_proc_addr;
         Ok(DeviceFns {

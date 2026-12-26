@@ -1,16 +1,6 @@
 //! Layout verification.
-//!
-//! A field written at the wrong offset is not a compile error and rarely an
-//! immediate crash: the driver reads a plausible value from the neighbouring
-//! field and the failure surfaces later as a wrong format, a rejected create
-//! info or a corrupted image. These assertions turn that class of defect into a
-//! test failure on the machine that introduced it.
-//!
-//! The expected values are the sizes and offsets the specification headers
-//! produce on a target with eight byte pointers, which covers every platform
-//! this application is built for. They are literals rather than computed
-//! expressions on purpose: a computed expectation would reproduce whatever
-//! mistake the declaration contains and agree with it.
+//! A field written at the wrong offset is not a compile error and rarely an immediate crash: the driver reads a plausible value from the neighbouring field and the failure surfaces later as a wrong format, a rejected create info or a corrupted image. These assertions turn that class of defect into a test failure on the machine that introduced it.
+//! The expected values are the sizes and offsets the specification headers produce on a target with eight byte pointers, which covers every platform this application is built for. They are literals rather than computed expressions on purpose: a computed expectation would reproduce whatever mistake the declaration contains and agree with it.
 
 use std::mem::{align_of, offset_of, size_of};
 
@@ -18,10 +8,7 @@ use super::types::*;
 
 #[test]
 fn handles_are_the_expected_width() {
-    // A dispatchable handle is a pointer to a dispatch table, so it must stay
-    // pointer sized. A non dispatchable handle is defined as a 64 bit integer,
-    // which is also correct on a 64 bit target where it happens to be a
-    // pointer.
+    // A dispatchable handle is a pointer to a dispatch table, so it must stay pointer sized. A non dispatchable handle is defined as a 64 bit integer, which is also correct on a 64 bit target where it happens to be a pointer.
     assert_eq!(size_of::<VkInstance>(), size_of::<*mut std::ffi::c_void>());
     assert_eq!(size_of::<VkDevice>(), size_of::<*mut std::ffi::c_void>());
     assert_eq!(size_of::<VkCommandBuffer>(), size_of::<*mut std::ffi::c_void>());
@@ -43,8 +30,7 @@ fn small_value_types_match() {
     assert_eq!(size_of::<VkImageSubresourceRange>(), 20);
     assert_eq!(size_of::<VkImageSubresourceLayers>(), 16);
 
-    // The union is sixteen bytes because its widest member is four floats. The
-    // depth stencil member is smaller and therefore fits.
+    // The union is sixteen bytes because its widest member is four floats. The depth stencil member is smaller and therefore fits.
     assert_eq!(size_of::<VkClearValue>(), 16);
 }
 
@@ -69,11 +55,7 @@ fn driver_written_structures_match() {
 }
 
 /// The properties structure carries an opaque limits member.
-///
-/// Its hundred and thirty limit fields and five sparse ones are replaced by
-/// padding, because only the timestamp period is read and transcribing the rest
-/// would add a hundred and thirty chances of a silent offset error. The
-/// assertions below pin every offset that is read and confirm the margin.
+/// Its hundred and thirty limit fields and five sparse ones are replaced by padding, because only the timestamp period is read and transcribing the rest would add a hundred and thirty chances of a silent offset error. The assertions below pin every offset that is read and confirm the margin.
 #[test]
 fn physical_device_properties_layout_matches() {
     assert_eq!(offset_of!(VkPhysicalDeviceProperties, apiVersion), 0);
@@ -84,29 +66,22 @@ fn physical_device_properties_layout_matches() {
     assert_eq!(offset_of!(VkPhysicalDeviceProperties, deviceName), 20);
     assert_eq!(offset_of!(VkPhysicalDeviceProperties, pipelineCacheUUID), 276);
 
-    // Seven hundred and twenty: the limits member begins at 296, because the
-    // cache identifier ends at 292 and the member needs eight byte alignment,
-    // and the field sits 424 bytes into it.
+    // Seven hundred and twenty: the limits member begins at 296, because the cache identifier ends at 292 and the member needs eight byte alignment, and the field sits 424 bytes into it.
     assert_eq!(offset_of!(VkPhysicalDeviceProperties, timestampPeriod), 720);
 
-    // The specification form is 824 bytes on this target. A declaration shorter
-    // than that would let the driver write past the caller allocation, so the
-    // test states the requirement rather than the exact size.
+    // The specification form is 824 bytes on this target. A declaration shorter than that would let the driver write past the caller allocation, so the test states the requirement rather than the exact size.
     assert!(
         size_of::<VkPhysicalDeviceProperties>() >= 824,
         "the opaque tail is too short at {} bytes",
         size_of::<VkPhysicalDeviceProperties>()
     );
-    // Eight byte alignment matches the device size fields the real declaration
-    // holds inside the region this one leaves opaque.
+    // Eight byte alignment matches the device size fields the real declaration holds inside the region this one leaves opaque.
     assert_eq!(align_of::<VkPhysicalDeviceProperties>(), 8);
 }
 
 #[test]
 fn create_infos_begin_with_the_structure_type() {
-    // Every create info is read by the loader through its first field before
-    // anything else is examined, so an offset other than nought here means the
-    // structure is misidentified rather than misread.
+    // Every create info is read by the loader through its first field before anything else is examined, so an offset other than nought here means the structure is misidentified rather than misread.
     assert_eq!(offset_of!(VkInstanceCreateInfo, sType), 0);
     assert_eq!(offset_of!(VkDeviceCreateInfo, sType), 0);
     assert_eq!(offset_of!(VkSwapchainCreateInfoKHR, sType), 0);
@@ -114,18 +89,14 @@ fn create_infos_begin_with_the_structure_type() {
     assert_eq!(offset_of!(VkGraphicsPipelineCreateInfo, sType), 0);
     assert_eq!(offset_of!(VkWriteDescriptorSet, sType), 0);
 
-    // The next pointer follows on an eight byte boundary, which is what forces
-    // the four bytes of padding the compiler inserts.
+    // The next pointer follows on an eight byte boundary, which is what forces the four bytes of padding the compiler inserts.
     assert_eq!(offset_of!(VkInstanceCreateInfo, pNext), 8);
     assert_eq!(offset_of!(VkImageMemoryBarrier, pNext), 8);
 }
 
 #[test]
 fn creation_structures_match() {
-    // Sizes alone are a weak check: a structure with the same members in the
-    // wrong order often occupies the same space. The offsets below pin every
-    // boundary where the compiler inserts padding, because that is where a
-    // reordering hides.
+    // Sizes alone are a weak check: a structure with the same members in the wrong order often occupies the same space. The offsets below pin every boundary where the compiler inserts padding, because that is where a reordering hides.
     assert_eq!(size_of::<VkApplicationInfo>(), 48);
     assert_eq!(offset_of!(VkApplicationInfo, pApplicationName), 16);
     assert_eq!(offset_of!(VkApplicationInfo, pEngineName), 32);
@@ -136,9 +107,7 @@ fn creation_structures_match() {
     assert_eq!(offset_of!(VkInstanceCreateInfo, ppEnabledLayerNames), 40);
     assert_eq!(offset_of!(VkInstanceCreateInfo, ppEnabledExtensionNames), 56);
 
-    // Forty rather than thirty two: the queue count ends at twenty eight and the
-    // priority pointer needs eight byte alignment, so four bytes of padding
-    // separate them.
+    // Forty rather than thirty two: the queue count ends at twenty eight and the priority pointer needs eight byte alignment, so four bytes of padding separate them.
     assert_eq!(size_of::<VkDeviceQueueCreateInfo>(), 40);
     assert_eq!(offset_of!(VkDeviceQueueCreateInfo, queueFamilyIndex), 20);
     assert_eq!(offset_of!(VkDeviceQueueCreateInfo, queueCount), 24);
@@ -302,8 +271,7 @@ fn debug_structures_match() {
 
 #[test]
 fn structure_type_codes_match() {
-    // A wrong code is rejected by the loader with a message that names the
-    // structure it expected, which is confusing rather than informative.
+    // A wrong code is rejected by the loader with a message that names the structure it expected, which is confusing rather than informative.
     assert_eq!(VK_STRUCTURE_TYPE_APPLICATION_INFO, 0);
     assert_eq!(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, 1);
     assert_eq!(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, 3);
@@ -314,9 +282,7 @@ fn structure_type_codes_match() {
 
 #[test]
 fn zeroed_defaults_stamp_the_structure_type() {
-    // The zero pattern is a valid value for every field, but nought is itself a
-    // legitimate structure type code, so a create info that forgot to stamp its
-    // own type would be read as an application info.
+    // The zero pattern is a valid value for every field, but nought is itself a legitimate structure type code, so a create info that forgot to stamp its own type would be read as an application info.
     assert_eq!(
         VkInstanceCreateInfo::default().sType,
         VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO

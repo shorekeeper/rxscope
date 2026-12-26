@@ -1,5 +1,6 @@
 //! Windows backend. Every call is a direct FFI call, no wrapper crates.
 
+pub mod clipboard;
 pub mod com;
 pub mod ffi;
 pub mod mm;
@@ -16,12 +17,8 @@ pub fn from_wide(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
-/// Reads a null terminated UTF-16 string from a raw pointer. Used for the
-/// strings COM hands back, where the length is not known in advance.
-///
-/// Safety: the pointer must be valid and terminated. A null pointer yields an
-/// empty string, and the scan is capped so a missing terminator cannot run
-/// away through the address space.
+/// Reads a null terminated UTF-16 string from a raw pointer. Used for the strings COM hands back, where the length is not known in advance.
+/// Safety: the pointer must be valid and terminated. A null pointer yields an empty string, and the scan is capped so a missing terminator cannot run away through the address space.
 pub unsafe fn string_from_wide_ptr(p: *const u16) -> String {
     if p.is_null() {
         return String::new();
@@ -51,8 +48,7 @@ pub fn sleep_ms(ms: u32) {
     unsafe { ffi::Sleep(ms) };
 }
 
-/// Blocking message box, only used for fatal startup errors before the GUI
-/// exists.
+/// Blocking message box, only used for fatal startup errors before the GUI exists.
 pub fn message_box(title: &str, text: &str) {
     let t = wide(title);
     let m = wide(text);
@@ -61,9 +57,7 @@ pub fn message_box(title: &str, text: &str) {
     };
 }
 
-/// Raises the timer resolution so the frame limiter and audio buffering are
-/// predictable. Windows defaults to a 15.6 ms tick which is too coarse for a
-/// 60 fps waterfall.
+/// Raises the timer resolution so the frame limiter and audio buffering are predictable. Windows defaults to a 15.6 ms tick which is too coarse for a 60 fps waterfall.
 pub fn begin_high_resolution_timing() -> bool {
     unsafe { ffi::timeBeginPeriod(1) == 0 }
 }
@@ -82,8 +76,7 @@ pub fn windows_directory() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(from_wide(&buf[..n as usize])))
 }
 
-/// Raises the priority of the calling thread. Failure is not fatal, it only
-/// means the capture loop is more likely to be preempted.
+/// Raises the priority of the calling thread. Failure is not fatal, it only means the capture loop is more likely to be preempted.
 pub fn raise_thread_priority() -> bool {
     unsafe {
         let h = ffi::GetCurrentThread();
@@ -91,9 +84,7 @@ pub fn raise_thread_priority() -> bool {
     }
 }
 
-/// Local wall clock as hours, minutes and seconds. The decode log stamps every
-/// line, and the operator compares those stamps against a paper log, so local
-/// time is what is wanted rather than a monotonic counter.
+/// Local wall clock as hours, minutes and seconds. The decode log stamps every line, and the operator compares those stamps against a paper log, so local time is what is wanted rather than a monotonic counter.
 pub fn local_time_hms() -> (u16, u16, u16) {
     let mut t = ffi::SYSTEMTIME::default();
     unsafe { ffi::GetLocalTime(&mut t) };
@@ -101,11 +92,7 @@ pub fn local_time_hms() -> (u16, u16, u16) {
 }
 
 /// Coordinated time as hours, minutes and seconds.
-///
-/// What the decode transcript stamps every line with. A station log is kept in
-/// coordinated time everywhere, so a transcript in local time forces whoever
-/// reads it beside one to know which offset applied on the day of the
-/// reception, which after a change of season nobody remembers.
+/// What the decode transcript stamps every line with. A station log is kept in coordinated time everywhere, so a transcript in local time forces whoever reads it beside one to know which offset applied on the day of the reception, which after a change of season nobody remembers.
 pub fn utc_time_hms() -> (u16, u16, u16) {
     let mut t = ffi::SYSTEMTIME::default();
     unsafe { ffi::GetSystemTime(&mut t) };
@@ -120,9 +107,7 @@ pub fn utc_time_full() -> (u16, u16, u16, u16, u16, u16) {
 }
 
 /// Local wall clock, whole date and time.
-///
-/// A segment file name carries it, so the name sorts by time and an operator
-/// reading the directory sees when a reception happened rather than a counter.
+/// A segment file name carries it, so the name sorts by time and an operator reading the directory sees when a reception happened rather than a counter.
 pub fn local_time_full() -> (u16, u16, u16, u16, u16, u16) {
     let mut t = ffi::SYSTEMTIME::default();
     unsafe { ffi::GetLocalTime(&mut t) };

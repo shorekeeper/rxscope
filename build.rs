@@ -1,23 +1,11 @@
 //! Build step.
-//!
 //! Two jobs, neither of which needs a crate dependency.
-//!
-//! Shaders under src/render/shaders are compiled to SPIR-V inside OUT_DIR. The
-//! compiler is looked up in this order:
+//! Shaders under src/render/shaders are compiled to SPIR-V inside OUT_DIR. The compiler is looked up in this order:
 //!   1. RXSCOPE_GLSLC environment variable (full path to glslc or glslang);
 //!   2. glslc / glslangValidator in PATH;
 //!   3. %VULKAN_SDK%\Bin.
-//!
-//! The application icon is packed into a resource file and handed to the
-//! linker. The resource format is written here rather than delegated to rc.exe
-//! or to a build crate: it is a flat sequence of fixed headers, and link.exe
-//! accepts the result as a plain input, so the whole path costs one function
-//! and no tool that has to be found first.
-//!
-//! Neither the Vulkan SDK nor the icon is required to produce a working
-//! binary in the icon case: a missing icon is reported and skipped, because an
-//! executable that refuses to build over a picture is worse than one that
-//! carries the default.
+//! The application icon is packed into a resource file and handed to the linker. The resource format is written here rather than delegated to rc.exe or to a build crate: it is a flat sequence of fixed headers, and link.exe accepts the result as a plain input, so the whole path costs one function and no tool that has to be found first.
+//! Neither the Vulkan SDK nor the icon is required to produce a working binary in the icon case: a missing icon is reported and skipped, because an executable that refuses to build over a picture is worse than one that carries the default.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,10 +14,7 @@ use std::process::Command;
 const ICON_PATH: &str = "assets/rxscope.ico";
 
 /// Resource identifier of the icon group.
-///
-/// The shell picks the lowest numbered group for the file icon, and the window
-/// code loads this same value, so the two have to agree; one is the
-/// conventional choice and leaves room below nothing.
+/// The shell picks the lowest numbered group for the file icon, and the window code loads this same value, so the two have to agree; one is the conventional choice and leaves room below nothing.
 const ICON_GROUP_ID: u16 = 1;
 
 const RT_ICON: u16 = 3;
@@ -76,8 +61,7 @@ fn compile_shaders(out_dir: &Path) {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let out = out_dir.join(format!("{}.spv", name));
 
-        // Debug builds keep the SPIR-V unoptimized so a validation message
-        // points at a readable instruction; release strips debug info.
+        // Debug builds keep the SPIR-V unoptimized so a validation message points at a readable instruction; release strips debug info.
         let optimize = std::env::var("PROFILE").map(|p| p == "release").unwrap_or(false);
 
         let status = match kind {
@@ -175,9 +159,7 @@ fn probe(p: &Path, kind: Kind) -> bool {
 fn embed_icon(out_dir: &Path) {
     println!("cargo:rerun-if-env-changed=RXSCOPE_ICON");
 
-    // Resources are a Windows notion. Another target would reject the linker
-    // argument outright, so the whole step is skipped rather than guarded at
-    // the end.
+    // Resources are a Windows notion. Another target would reject the linker argument outright, so the whole step is skipped rather than guarded at the end.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -217,9 +199,7 @@ fn embed_icon(out_dir: &Path) {
         return;
     }
 
-    // The Microsoft linker recognizes a resource file by its extension and
-    // converts it itself. The GNU one does not, so the same bytes are turned
-    // into an object first.
+    // The Microsoft linker recognizes a resource file by its extension and converts it itself. The GNU one does not, so the same bytes are turned into an object first.
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let linkable = if env == "gnu" {
         match convert_resource(out_dir, &res_path) {
@@ -230,8 +210,7 @@ fn embed_icon(out_dir: &Path) {
         res_path
     };
 
-    // Binaries only. A test harness links its own executable and has no use
-    // for a shell icon, and the argument would be applied to every one of them.
+    // Binaries only. A test harness links its own executable and has no use for a shell icon, and the argument would be applied to every one of them.
     println!("cargo:rustc-link-arg-bins={}", linkable.display());
 }
 
@@ -263,12 +242,7 @@ fn convert_resource(out_dir: &Path, res_path: &Path) -> Option<PathBuf> {
 }
 
 /// Packs an icon file into a resource file.
-///
-/// Each image of the icon becomes one RT_ICON entry, and the directory is
-/// rewritten as an RT_GROUP_ICON entry in which every file offset is replaced
-/// by the identifier of the entry that now holds those bytes. That substitution
-/// is the whole difference between the two formats; the image data is copied
-/// verbatim, so a PNG compressed entry needs no separate path.
+/// Each image of the icon becomes one RT_ICON entry, and the directory is rewritten as an RT_GROUP_ICON entry in which every file offset is replaced by the identifier of the entry that now holds those bytes. That substitution is the whole difference between the two formats; the image data is copied verbatim, so a PNG compressed entry needs no separate path.
 fn build_resource(ico: &[u8]) -> std::result::Result<Vec<u8>, String> {
     if ico.len() < 6 {
         return Err("shorter than an icon directory".to_string());
@@ -290,8 +264,7 @@ fn build_resource(ico: &[u8]) -> std::result::Result<Vec<u8>, String> {
     group.extend_from_slice(&(count as u16).to_le_bytes());
 
     let mut out = Vec::with_capacity(ico.len() + count * 64 + 128);
-    // A resource file opens with an empty entry, which is what marks it as the
-    // thirty two bit form.
+    // A resource file opens with an empty entry, which is what marks it as the thirty two bit form.
     push_entry(&mut out, 0, 0, &[]);
 
     for index in 0..count {
@@ -309,15 +282,10 @@ fn build_resource(ico: &[u8]) -> std::result::Result<Vec<u8>, String> {
         };
         let data = &ico[offset..end];
 
-        // Several authoring tools leave the plane and bit counts at nought in
-        // the directory while the image itself states them. The loader picks
-        // which image to use from these fields, so a nought there makes it pick
-        // by nothing.
+        // Several authoring tools leave the plane and bit counts at nought in the directory while the image itself states them. The loader picks which image to use from these fields, so a nought there makes it pick by nothing.
         let (planes, bits) = geometry(data, u16le(ico, at + 4), u16le(ico, at + 6));
 
-        // Identifiers start at one because nought is not a valid resource
-        // identifier, and RT_ICON has a numbering space of its own, so the
-        // overlap with the group identifier is not a collision.
+        // Identifiers start at one because nought is not a valid resource identifier, and RT_ICON has a numbering space of its own, so the overlap with the group identifier is not a collision.
         let id = (index + 1) as u16;
 
         group.push(width);
@@ -336,20 +304,17 @@ fn build_resource(ico: &[u8]) -> std::result::Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Plane and bit counts of one image, corrected from the image when the
-/// directory does not state them.
+/// Plane and bit counts of one image, corrected from the image when the directory does not state them.
 fn geometry(data: &[u8], planes: u16, bits: u16) -> (u16, u16) {
     if planes != 0 && bits != 0 {
         return (planes, bits);
     }
     const PNG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     if data.len() >= 8 && data[..8] == PNG {
-        // A compressed entry carries no header the directory can quote, and
-        // every one of them is written as full colour.
+        // A compressed entry carries no header the directory can quote, and every one of them is written as full colour.
         return (1, 32);
     }
-    // The two fields sit at the same offsets in every bitmap header revision,
-    // so the size only has to be plausible rather than exact.
+    // The two fields sit at the same offsets in every bitmap header revision, so the size only has to be plausible rather than exact.
     if data.len() >= 16 && u32le(data, 0) >= 40 {
         let planes = u16le(data, 12);
         let bits = u16le(data, 14);
@@ -361,11 +326,7 @@ fn geometry(data: &[u8], planes: u16, bits: u16) -> (u16, u16) {
 }
 
 /// Appends one resource entry.
-///
-/// The header is fixed at thirty two bytes because both the type and the name
-/// are written as ordinals, which occupy four bytes each and leave the header
-/// aligned without padding. The data is padded so the next entry starts
-/// aligned as well, which is what the converter expects.
+/// The header is fixed at thirty two bytes because both the type and the name are written as ordinals, which occupy four bytes each and leave the header aligned without padding. The data is padded so the next entry starts aligned as well, which is what the converter expects.
 fn push_entry(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_le_bytes());
     out.extend_from_slice(&32u32.to_le_bytes());
@@ -376,11 +337,9 @@ fn push_entry(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
     out.extend_from_slice(&id.to_le_bytes());
     // Data version.
     out.extend_from_slice(&0u32.to_le_bytes());
-    // Memory flags. Read by the sixteen bit loader and by nothing since, so
-    // the value is the conventional one rather than a decision.
+    // Memory flags. Read by the sixteen bit loader and by nothing since, so the value is the conventional one rather than a decision.
     out.extend_from_slice(&0x1030u16.to_le_bytes());
-    // Neutral language, because an icon says nothing in any of them and a
-    // stated language would make the lookup depend on the user locale.
+    // Neutral language, because an icon says nothing in any of them and a stated language would make the lookup depend on the user locale.
     out.extend_from_slice(&0x0000u16.to_le_bytes());
     // Version and characteristics.
     out.extend_from_slice(&0u32.to_le_bytes());

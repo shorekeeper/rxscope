@@ -1,10 +1,5 @@
 //! Input accumulation.
-//!
-//! Platform events arrive at any point between frames, so they are folded
-//! into a snapshot that the widget code samples once. Edge flags such as
-//! pressed and released are cleared at the end of the frame that consumed
-//! them, not at the start, otherwise events collected during the message pump
-//! would be discarded before any widget saw them.
+//! Platform events arrive at any point between frames, so they are folded into a snapshot that the widget code samples once. Edge flags such as pressed and released are cleared at the end of the frame that consumed them, not at the start, otherwise events collected during the message pump would be discarded before any widget saw them.
 
 #![allow(dead_code)]
 
@@ -17,6 +12,8 @@ const BUTTONS: usize = 5;
 pub struct KeyPress {
     pub key: Key,
     pub repeat: bool,
+    /// Modifiers as of this press. The snapshot wide field holds those of the latest event, which may already be the release of the modifier.
+    pub mods: Modifiers,
 }
 
 pub struct InputState {
@@ -61,8 +58,7 @@ impl InputState {
     pub fn on_event(&mut self, ev: &Event) {
         match *ev {
             Event::MouseMove { x, y, mods } => {
-                // The delta accumulates across several moves inside one frame
-                // so a fast drag does not lose distance.
+                // The delta accumulates across several moves inside one frame so a fast drag does not lose distance.
                 if self.inside {
                     self.delta.0 += x - self.mouse.0;
                     self.delta.1 += y - self.mouse.1;
@@ -102,8 +98,7 @@ impl InputState {
 
             Event::MouseLeave => {
                 self.inside = false;
-                // Buttons are released implicitly: the capture is gone, so no
-                // further release message will arrive for this press.
+                // Buttons are released implicitly: the capture is gone, so no further release message will arrive for this press.
                 for i in 0..BUTTONS {
                     if self.down[i] {
                         self.down[i] = false;
@@ -115,7 +110,7 @@ impl InputState {
             Event::Key { key, pressed, repeat, mods } => {
                 self.mods = mods;
                 if pressed {
-                    self.keys.push(KeyPress { key, repeat });
+                    self.keys.push(KeyPress { key, repeat, mods });
                 }
             }
 
@@ -124,8 +119,7 @@ impl InputState {
             Event::Focus(state) => {
                 self.window_focused = state;
                 if !state {
-                    // Losing focus cancels every held button, otherwise a
-                    // slider would keep tracking after an alt tab.
+                    // Losing focus cancels every held button, otherwise a slider would keep tracking after an alt tab.
                     self.down = [false; BUTTONS];
                 }
             }
@@ -160,8 +154,7 @@ impl InputState {
         self.released[0]
     }
 
-    /// State of an arbitrary button, for the widgets that are not bound to the
-    /// left one.
+    /// State of an arbitrary button, for the widgets that are not bound to the left one.
     pub fn button_down(&self, button: MouseButton) -> bool {
         self.down[button_index(button)]
     }
@@ -175,11 +168,7 @@ impl InputState {
     }
 
     /// Discards the current left button state.
-    ///
-    /// Used by a modal element that already acted on the press: without this
-    /// the same press would still be visible to whatever widget is declared
-    /// afterwards, and a click that dismisses a list would also operate the
-    /// control it landed on.
+    /// Used by a modal element that already acted on the press: without this the same press would still be visible to whatever widget is declared afterwards, and a click that dismisses a list would also operate the control it landed on.
     pub fn consume_left(&mut self) {
         self.down[0] = false;
         self.pressed[0] = false;
@@ -188,19 +177,14 @@ impl InputState {
     }
 
     /// Discards the press edge of one button, leaving the held state alone.
-    ///
-    /// The edge is what starts a gesture, so clearing it stops a new one from
-    /// beginning under an element that already acted on the press. The held
-    /// state is left because a gesture that began elsewhere is still running,
-    /// and cancelling it would cut a drag that merely wandered across.
+    /// The edge is what starts a gesture, so clearing it stops a new one from beginning under an element that already acted on the press. The held state is left because a gesture that began elsewhere is still running, and cancelling it would cut a drag that merely wandered across.
     pub fn consume_press(&mut self, button: MouseButton) {
         let i = button_index(button);
         self.pressed[i] = false;
         self.released[i] = false;
     }
 
-    /// Discards the wheel movement, so a scroll aimed at an open list does not
-    /// also scroll the panel underneath it.
+    /// Discards the wheel movement, so a scroll aimed at an open list does not also scroll the panel underneath it.
     pub fn consume_wheel(&mut self) {
         self.wheel = 0.0;
         self.wheel_h = 0.0;

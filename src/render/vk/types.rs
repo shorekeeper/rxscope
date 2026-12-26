@@ -1,24 +1,8 @@
 //! Vulkan ABI declarations.
-//!
-//! Names, field order and types follow the specification headers verbatim so a
-//! declaration can be compared against `vulkan_core.h` line by line. Field
-//! order is load bearing: the driver reads and writes these structures by
-//! offset, so a reordering is not a compile error but a memory corruption.
-//!
-//! Enumerations are declared as plain integer aliases plus constants rather
-//! than as Rust enumerations. A driver may return a value the build does not
-//! know, and a Rust enumeration with an out of range discriminant is undefined
-//! behaviour; an integer simply carries the unknown value to the log.
-//!
-//! Non dispatchable handles are `u64`. The specification defines them as a
-//! pointer on a 64 bit target and as `uint64_t` otherwise, and the second form
-//! is correct in both cases because the calling convention passes them as 64
-//! bit values.
-//!
-//! Padding is left to the compiler. Every structure below is `repr(C)`, so the
-//! rules the compiler applies are the rules the C compiler applied, and
-//! inserting explicit padding fields would only create a second place for the
-//! two to disagree.
+//! Names, field order and types follow the specification headers verbatim so a declaration can be compared against `vulkan_core.h` line by line. Field order is load bearing: the driver reads and writes these structures by offset, so a reordering is not a compile error but a memory corruption.
+//! Enumerations are declared as plain integer aliases plus constants rather than as Rust enumerations. A driver may return a value the build does not know, and a Rust enumeration with an out of range discriminant is undefined behaviour; an integer simply carries the unknown value to the log.
+//! Non dispatchable handles are `u64`. The specification defines them as a pointer on a 64 bit target and as `uint64_t` otherwise, and the second form is correct in both cases because the calling convention passes them as 64 bit values.
+//! Padding is left to the compiler. Every structure below is `repr(C)`, so the rules the compiler applies are the rules the C compiler applied, and inserting explicit padding fields would only create a second place for the two to disagree.
 
 #![allow(non_snake_case, non_camel_case_types, dead_code)]
 
@@ -32,8 +16,7 @@ pub type VkDeviceSize = u64;
 pub type VkSampleMask = u32;
 pub type VkResult = i32;
 
-/// Dispatchable handle. The first word of the object is the dispatch table, so
-/// these must stay pointer sized.
+/// Dispatchable handle. The first word of the object is the dispatch table, so these must stay pointer sized.
 pub type VkInstance = *mut c_void;
 pub type VkPhysicalDevice = *mut c_void;
 pub type VkDevice = *mut c_void;
@@ -63,8 +46,7 @@ pub type VkSemaphore = u64;
 pub type VkDebugUtilsMessengerEXT = u64;
 pub type VkQueryPool = u64;
 
-/// Allocation callbacks are never supplied, so the pointer type carries no
-/// structure definition.
+/// Allocation callbacks are never supplied, so the pointer type carries no structure definition.
 pub type VkAllocationCallbacks = c_void;
 
 /// Untyped entry point as returned by the two lookup functions.
@@ -442,9 +424,7 @@ pub type VkFenceCreateFlags = VkFlags;
 pub const VK_FENCE_CREATE_SIGNALED_BIT: VkFenceCreateFlags = 0x1;
 
 pub type VkQueryResultFlags = VkFlags;
-/// Results are sixty four bits each. Always set: a thirty two bit counter wraps
-/// within seconds on some implementations, and a wrap between the two writes of
-/// one frame would report an interval of hours.
+/// Results are sixty four bits each. Always set: a thirty two bit counter wraps within seconds on some implementations, and a wrap between the two writes of one frame would report an interval of hours.
 pub const VK_QUERY_RESULT_64_BIT: VkQueryResultFlags = 0x1;
 pub const VK_QUERY_RESULT_WAIT_BIT: VkQueryResultFlags = 0x2;
 pub const VK_QUERY_RESULT_WITH_AVAILABILITY_BIT: VkQueryResultFlags = 0x4;
@@ -553,11 +533,7 @@ pub struct VkImageSubresourceLayers {
 }
 
 /// Clear value union.
-///
-/// The specification declares a union of a colour and a depth stencil pair,
-/// both sixteen bytes or less. Only the colour form is ever written here, so
-/// the union is represented by that form alone; the depth variant is smaller
-/// and would leave the same footprint.
+/// The specification declares a union of a colour and a depth stencil pair, both sixteen bytes or less. Only the colour form is ever written here, so the union is represented by that form alone; the depth variant is smaller and would leave the same footprint.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VkClearValue {
@@ -565,10 +541,7 @@ pub struct VkClearValue {
 }
 
 /// Clear colour, as the clear command takes it.
-///
-/// Declared as the float form because that is the only one used. The integer
-/// forms of the union occupy the same sixteen bytes, so the alias describes the
-/// footprint correctly in every case.
+/// Declared as the float form because that is the only one used. The integer forms of the union occupy the same sixteen bytes, so the alias describes the footprint correctly in every case.
 pub type VkClearColorValue = [f32; 4];
 
 // ------------------------------------------------------- driver written data
@@ -590,29 +563,10 @@ pub struct VkLayerProperties {
 }
 
 /// Physical device properties, with an opaque limits member.
-///
-/// The specification form ends with a hundred and thirty limit fields and five
-/// sparse ones. One is read: the timestamp period, which converts a query result
-/// into time. Transcribing the rest would add a hundred and thirty chances of a
-/// silent offset error in exchange for nothing, so the limits are opaque and the
-/// one field that is needed is placed by explicit padding.
-///
-/// The timestamp period sits at offset 720. The limits member begins at 296,
-/// because the cache identifier ends at 292 and the member requires eight byte
-/// alignment, and the field sits 424 bytes into it: two alignment gaps precede
-/// it, four bytes before the buffer image granularity and four before the memory
-/// map alignment, and everything after those is densely packed.
-///
-/// The tail is longer than the specification form needs. The driver writes the
-/// size it knows, which is 824 bytes, so a longer declaration leaves untouched
-/// storage; a shorter one would be a buffer overrun. The margin is insurance
-/// against the arithmetic above rather than against a future revision, because
-/// the structure is frozen by its own binary compatibility.
-///
-/// The alignment is stated rather than derived, because no declared field
-/// requires eight bytes any more and the real structure does: the driver writes
-/// device sizes inside the opaque region, and an allocation aligned to four would
-/// put those writes across a boundary.
+/// The specification form ends with a hundred and thirty limit fields and five sparse ones. One is read: the timestamp period, which converts a query result into time. Transcribing the rest would add a hundred and thirty chances of a silent offset error in exchange for nothing, so the limits are opaque and the one field that is needed is placed by explicit padding.
+/// The timestamp period sits at offset 720. The limits member begins at 296, because the cache identifier ends at 292 and the member requires eight byte alignment, and the field sits 424 bytes into it: two alignment gaps precede it, four bytes before the buffer image granularity and four before the memory map alignment, and everything after those is densely packed.
+/// The tail is longer than the specification form needs. The driver writes the size it knows, which is 824 bytes, so a longer declaration leaves untouched storage; a shorter one would be a buffer overrun. The margin is insurance against the arithmetic above rather than against a future revision, because the structure is frozen by its own binary compatibility.
+/// The alignment is stated rather than derived, because no declared field requires eight bytes any more and the real structure does: the driver writes device sizes inside the opaque region, and an allocation aligned to four would put those writes across a boundary.
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct VkPhysicalDeviceProperties {
@@ -623,9 +577,7 @@ pub struct VkPhysicalDeviceProperties {
     pub deviceType: VkPhysicalDeviceType,
     pub deviceName: [c_char; VK_MAX_PHYSICAL_DEVICE_NAME_SIZE],
     pub pipelineCacheUUID: [u8; VK_UUID_SIZE],
-    /// Alignment gap before the limits member, then the limits up to the field
-    /// below. Byte sized so it starts where the cache identifier ends rather than
-    /// at the next eight byte boundary.
+    /// Alignment gap before the limits member, then the limits up to the field below. Byte sized so it starts where the cache identifier ends rather than at the next eight byte boundary.
     limits_head: [u8; 428],
     /// Nanoseconds one timestamp tick represents.
     pub timestampPeriod: f32,
@@ -741,9 +693,7 @@ pub struct VkDeviceCreateInfo {
     pub ppEnabledLayerNames: *const *const c_char,
     pub enabledExtensionCount: u32,
     pub ppEnabledExtensionNames: *const *const c_char,
-    /// Null means no feature is requested, which is what this renderer needs.
-    /// Supplying the structure instead would require transcribing fifty five
-    /// boolean fields whose only correct value here is false.
+    /// Null means no feature is requested, which is what this renderer needs. Supplying the structure instead would require transcribing fifty five boolean fields whose only correct value here is false.
     pub pEnabledFeatures: *const c_void,
 }
 
@@ -1309,9 +1259,7 @@ pub type PFN_vkDebugUtilsMessengerCallbackEXT = Option<
 >;
 
 /// Callback payload.
-///
-/// The three label and object arrays are declared as opaque pointers because
-/// nothing here walks them; the counts are still present so the layout matches.
+/// The three label and object arrays are declared as opaque pointers because nothing here walks them; the counts are still present so the layout matches.
 #[repr(C)]
 pub struct VkDebugUtilsMessengerCallbackDataEXT {
     pub sType: VkStructureType,
@@ -1342,13 +1290,7 @@ pub struct VkDebugUtilsMessengerCreateInfoEXT {
 // ------------------------------------------------------------------ defaults
 
 /// Implements `Default` by zeroing, optionally stamping the structure type.
-///
-/// Every structure declared here holds only integers, floats, raw pointers and
-/// arrays of those, so the all zero pattern is a valid value: a null pointer is
-/// what the specification wants for every optional member, and nought is the
-/// permitted value for every count and flag word. The structure type must be
-/// stamped afterwards, because nought is itself a valid type code and a zeroed
-/// create info would otherwise be read as an application info.
+/// Every structure declared here holds only integers, floats, raw pointers and arrays of those, so the all zero pattern is a valid value: a null pointer is what the specification wants for every optional member, and nought is the permitted value for every count and flag word. The structure type must be stamped afterwards, because nought is itself a valid type code and a zeroed create info would otherwise be read as an application info.
 macro_rules! zeroed_default {
     ($name:ident) => {
         impl Default for $name {

@@ -1,5 +1,4 @@
-//! Platform abstraction. Only Windows is implemented; the public surface is
-//! kept narrow so a future backend has a short contract to satisfy.
+//! Platform abstraction. Only Windows is implemented; the public surface is kept narrow so a future backend has a short contract to satisfy.
 
 pub mod input;
 
@@ -8,6 +7,9 @@ pub mod win32;
 
 #[cfg(windows)]
 pub use win32::window::{CursorKind, Window, WindowConfig};
+
+#[cfg(windows)]
+pub use win32::clipboard::Clipboard;
 
 #[cfg(windows)]
 pub use win32::{

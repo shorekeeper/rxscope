@@ -1,23 +1,8 @@
 //! WASAPI capture loop.
-//!
-//! One loop covers both directions. An input endpoint is opened plainly; an
-//! output endpoint is opened with the loopback flag, which makes it deliver
-//! what the system is playing. The direction comes from the device identifier.
-//!
-//! The stream is polled rather than event driven. Event notification is a
-//! little tighter, but it is not supported uniformly for loopback streams
-//! across Windows versions, and the polling interval used here is a quarter of
-//! the configured period, which keeps the added latency well under a
-//! millisecond at any sane setting.
-//!
-//! A loopback stream stops delivering packets entirely while nothing is
-//! playing, rather than delivering silence. That would freeze the sample clock
-//! and stall the waterfall, so the idle time is measured and filled in.
-//!
-//! Exclusive mode is attempted only when asked for, and any failure falls back
-//! to shared mode with the device mix format. Exclusive mode has strict format
-//! and buffer alignment rules that differ per driver, and a receiver that
-//! silently keeps working is better than one that refuses to start.
+//! One loop covers both directions. An input endpoint is opened plainly; an output endpoint is opened with the loopback flag, which makes it deliver what the system is playing. The direction comes from the device identifier.
+//! Polling: the stream is polled at a quarter of the configured period. Event notification is not supported uniformly for loopback streams across Windows versions.
+//! Idle loopback: a loopback stream delivers no packets while nothing is playing. The idle time is measured and filled with silence, so the sample clock keeps running.
+//! Exclusive mode: attempted only on request; any failure falls back to shared mode with the device mix format, because its format and buffer alignment rules differ per driver.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,8 +26,7 @@ pub fn run(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) -> R
     let reference = DeviceRef::parse(&cfg.device_id, cfg.backend);
     let loopback = reference.is_loopback();
 
-    // The capture thread owns its own multithreaded apartment; the objects
-    // created here must not outlive it.
+    // The capture thread owns its own multithreaded apartment; the objects created here must not outlive it.
     let _apartment = Apartment::new(true);
 
     let mut enumerator: ComPtr<IMMDeviceEnumerator> = ComPtr::null();
@@ -109,8 +93,7 @@ pub fn run(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) -> R
     );
 
     let duration: REFERENCE_TIME = (cfg.period_ms.max(2) as i64) * 10_000;
-    // Loopback and exclusive mode are mutually exclusive, so the flag is only
-    // meaningful for a real capture endpoint.
+    // Loopback and exclusive mode are mutually exclusive, so the flag is only meaningful for a real capture endpoint.
     let stream_flags = if loopback { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 };
 
     let mut shared = true;
@@ -136,8 +119,7 @@ pub fn run(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) -> R
                 "exclusive mode refused, 0x{:08X}, falling back to shared",
                 hr as u32
             );
-            // A failed Initialize leaves the client unusable, so it is replaced
-            // rather than reinitialized.
+            // A failed Initialize leaves the client unusable, so it is replaced rather than reinitialized.
             client = ComPtr::null();
             unsafe {
                 let d = device.as_raw();
@@ -210,8 +192,7 @@ pub fn run(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) -> R
         poll_ms
     );
 
-    // Idle handling for a silent loopback endpoint. The threshold is two
-    // periods so an ordinary scheduling gap is not mistaken for silence.
+    // Idle handling for a silent loopback endpoint. The threshold is two periods so an ordinary scheduling gap is not mistaken for silence.
     let idle_threshold = (cfg.period_ms.max(2) as f64 / 1000.0) * 2.0;
     let mut last_activity = Instant::now();
     let mut reported_silent = false;
@@ -231,9 +212,7 @@ pub fn run(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) -> R
             if loopback {
                 let idle = last_activity.elapsed_secs();
                 if idle > idle_threshold {
-                    // The sample clock has to keep running: the waterfall scrolls
-                    // in real time and the decoders measure element lengths in
-                    // samples, so a gap has to be filled rather than skipped.
+                    // The sample clock has to keep running: the waterfall scrolls in real time and the decoders measure element lengths in samples, so a gap has to be filled rather than skipped.
                     let frames = (idle * rate as f64) as usize;
                     if frames > 0 {
                         pipeline.push_silence(frames);
@@ -256,8 +235,7 @@ pub fn run(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) -> R
             sleep_ms(poll_ms);
             continue;
         }
-        // Everything queued is drained before sleeping again, so a scheduling
-        // hiccup does not leave data sitting in the endpoint buffer.
+        // Everything queued is drained before sleeping again, so a scheduling hiccup does not leave data sitting in the endpoint buffer.
         while packet != 0 && !stop.load(Ordering::Relaxed) {
             let mut data: *mut u8 = std::ptr::null_mut();
             let mut frames = 0u32;
@@ -287,8 +265,7 @@ pub fn run(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) -> R
 
             if frames > 0 {
                 if flags & AUDCLNT_BUFFERFLAGS_SILENT != 0 || data.is_null() {
-                    // A silent packet carries no memory to read; the gap is
-                    // filled so the sample clock stays aligned.
+                    // A silent packet carries no memory to read; the gap is filled so the sample clock stays aligned.
                     pipeline.push_silence(frames as usize);
                 } else {
                     let len = frames as usize * frame_bytes;
@@ -327,18 +304,11 @@ pub fn run(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) -> R
 }
 
 /// Extracts the sample layout from a format block.
-///
-/// A plain WAVEFORMATEX carries the type in its tag. The extensible form, which
-/// is what a shared mode mix format always uses, stores the real type in a
-/// subformat identifier and the tag is only a marker.
-///
-/// An unrecognized subformat is reported with the identifier spelled out: a
-/// driver that invents its own is rare but not impossible, and without the
-/// value in the log there is nothing to act on.
+/// A plain WAVEFORMATEX carries the type in its tag. The extensible form, which is what a shared mode mix format always uses, stores the real type in a subformat identifier and the tag is only a marker.
+/// An unrecognized subformat is reported with the identifier spelled out: a driver that invents its own is rare but not impossible, and without the value in the log there is nothing to act on.
 unsafe fn parse_format(wf: *const WAVEFORMATEX) -> Result<(u32, usize, SampleFormat, usize)> {
     let base = *wf;
-    // Fields are copied out before use: a reference to a packed field is not
-    // allowed, and the logging macros take their arguments by reference.
+    // Fields are copied out before use: a reference to a packed field is not allowed, and the logging macros take their arguments by reference.
     let rate = base.nSamplesPerSec;
     let channels = base.nChannels as usize;
     let bits = base.wBitsPerSample;
@@ -376,9 +346,7 @@ unsafe fn parse_format(wf: *const WAVEFORMATEX) -> Result<(u32, usize, SampleFor
             )));
         };
 
-        // A container wider than the valid bits happens on some interfaces, for
-        // example twenty four bits inside a thirty two bit slot. The converter
-        // reads the container, so only a mismatch worth noting is logged.
+        // A container wider than the valid bits happens on some interfaces, for example twenty four bits inside a thirty two bit slot. The converter reads the container, so only a mismatch worth noting is logged.
         if valid_bits != 0 && valid_bits != bits {
             crate::log_debug!("audio", "container {} bits carries {} valid bits", bits, valid_bits);
         }

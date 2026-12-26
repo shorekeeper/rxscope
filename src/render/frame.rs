@@ -1,11 +1,5 @@
-//! Per frame resources: command pool, command buffer, fence, acquire semaphore,
-//! the geometry buffers written every frame and the staging buffer that carries
-//! texture updates.
-//!
-//! Staging lives per frame rather than per upload because the copy is recorded
-//! into the same command buffer as the draw calls. The frame fence therefore
-//! guarantees the buffer is free before it is rewritten, and no separate
-//! submission or fence wait is needed.
+//! Per frame resources: command pool, command buffer, fence, acquire semaphore, the geometry buffers written every frame and the staging buffer that carries texture updates.
+//! Staging lives per frame rather than per upload because the copy is recorded into the same command buffer as the draw calls. The frame fence therefore guarantees the buffer is free before it is rewritten, and no separate submission or fence wait is needed.
 
 use crate::core::Result;
 use crate::render::batch::DrawList;
@@ -31,9 +25,7 @@ impl Frame {
         staging_bytes: usize,
         slot: u32,
     ) -> Result<Frame> {
-        // A pool per frame lets the whole pool be reset at once rather than
-        // resetting individual buffers, which is the cheaper path and does not
-        // require the reset flag on the pool.
+        // A pool per frame lets the whole pool be reset at once rather than resetting individual buffers, which is the cheaper path and does not require the reset flag on the pool.
         let pool_info = VkCommandPoolCreateInfo {
             flags: VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
             queueFamilyIndex: device.graphics_family,
@@ -106,9 +98,7 @@ impl Frame {
     }
 
     /// Copies the draw list geometry into the mapped buffers.
-    ///
-    /// Called after the frame fence has been waited on, so the previous contents
-    /// are no longer referenced by the device.
+    /// Called after the frame fence has been waited on, so the previous contents are no longer referenced by the device.
     pub fn upload(&mut self, device: &Device, list: &DrawList) -> Result<()> {
         let vertex_bytes = as_bytes(&list.vertices);
         let index_bytes = as_bytes(&list.indices);

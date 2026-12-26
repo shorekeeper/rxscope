@@ -17,9 +17,7 @@ pub struct Swapchain {
     pub views: Vec<VkImageView>,
     pub framebuffers: Vec<VkFramebuffer>,
     pub render_pass: VkRenderPass,
-    /// One semaphore per image rather than per frame slot. A presentation
-    /// engine may hold an image beyond the lifetime of the frame that produced
-    /// it, so a per frame semaphore could be reused while still pending.
+    /// One semaphore per image rather than per frame slot. A presentation engine may hold an image beyond the lifetime of the frame that produced it, so a per frame semaphore could be reused while still pending.
     pub render_finished: Vec<VkSemaphore>,
 }
 
@@ -42,9 +40,7 @@ impl Swapchain {
         let surface_format = pick_format(&formats);
         let present_mode = pick_present_mode(&modes, vsync, preference);
 
-        // A current extent of the sentinel value means the surface lets the
-        // application choose. Some drivers report it and some report the size
-        // the compositor decided, so both paths have to exist.
+        // A current extent of the sentinel value means the surface lets the application choose. Some drivers report it and some report the size the compositor decided, so both paths have to exist.
         let extent = if caps.currentExtent.width != u32::MAX {
             caps.currentExtent
         } else {
@@ -59,8 +55,7 @@ impl Swapchain {
         };
 
         if extent.width == 0 || extent.height == 0 {
-            // Minimized. An empty placeholder is returned so the caller can skip
-            // rendering with a size test rather than by special casing an error.
+            // Minimized. An empty placeholder is returned so the caller can skip rendering with a size test rather than by special casing an error.
             return Ok(Swapchain {
                 handle: VK_NULL_HANDLE,
                 format: surface_format.format,
@@ -204,10 +199,7 @@ impl Swapchain {
     }
 
     /// Destroys everything except the swapchain handle.
-    ///
-    /// The handle is left because a rebuild passes it as the old swapchain,
-    /// which transfers ownership of the images to the new one; destroying it
-    /// here would invalidate them before the transfer.
+    /// The handle is left because a rebuild passes it as the old swapchain, which transfers ownership of the images to the new one; destroying it here would invalidate them before the transfer.
     pub fn destroy_dependents(&mut self, device: &Device) {
         unsafe {
             for &semaphore in &self.render_finished {
@@ -242,10 +234,7 @@ impl Swapchain {
 }
 
 /// Picks the presentation format.
-///
-/// An unsigned normalized format is preferred so the interface palette reaches
-/// the display literally. An sRGB swapchain applies a transfer curve to every
-/// flat colour, which would have to be undone in the shader for no gain.
+/// An unsigned normalized format is preferred so the interface palette reaches the display literally. An sRGB swapchain applies a transfer curve to every flat colour, which would have to be undone in the shader for no gain.
 fn pick_format(formats: &[VkSurfaceFormatKHR]) -> VkSurfaceFormatKHR {
     if formats.len() == 1 && formats[0].format == VK_FORMAT_UNDEFINED {
         // The single undefined entry means the surface accepts anything.
@@ -302,12 +291,8 @@ fn pick_present_mode(
     }
 }
 
-/// One subpass, one colour attachment, cleared on load and left ready to
-/// present.
-///
-/// The external dependency holds the colour write until the acquire semaphore
-/// has been signalled. Without it the attachment could be written while the
-/// presentation engine still owns the image.
+/// One subpass, one colour attachment, cleared on load and left ready to present.
+/// The external dependency holds the colour write until the acquire semaphore has been signalled. Without it the attachment could be written while the presentation engine still owns the image.
 fn create_render_pass(device: &Device, format: VkFormat) -> Result<VkRenderPass> {
     let attachment = VkAttachmentDescription {
         format,

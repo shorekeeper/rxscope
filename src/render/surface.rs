@@ -1,7 +1,5 @@
 //! Win32 surface and the capability queries the swapchain plan needs.
-//!
-//! The surface is an instance level object, so every query below goes through
-//! the instance table rather than the device one.
+//! The surface is an instance level object, so every query below goes through the instance table rather than the device one.
 
 use crate::core::Result;
 use crate::render::instance::Instance;
@@ -84,10 +82,7 @@ impl Surface {
     }
 
     /// True when the queue family can present to this surface.
-    ///
-    /// A failure is reported as unsupported rather than propagated: the caller
-    /// is scoring candidates, and a family that cannot be queried is a family
-    /// that cannot be relied on.
+    /// A failure is reported as unsupported rather than propagated: the caller is scoring candidates, and a family that cannot be queried is a family that cannot be relied on.
     pub fn supports(
         &self,
         instance: &Instance,

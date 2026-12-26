@@ -1,8 +1,5 @@
 //! Single error type for the whole application.
-//!
-//! Subsystems do not define private error enums. Every failure carries a
-//! category plus a human readable message, which is enough for a desktop
-//! application and keeps the module boundaries thin.
+//! Subsystems do not define private error enums. Every failure carries a category plus a human readable message, which is enough for a desktop application and keeps the module boundaries thin.
 
 use std::fmt;
 

@@ -1,43 +1,9 @@
 //! Impulse blanker for the display and the decoders.
-//!
-//! ## Why one lives here as well as in the receiver
-//!
-//! The receiver chain has two blankers and neither of them helps here. That
-//! chain runs on the monitor thread and serves the ear; the samples the display
-//! and the keying detectors see never pass through it. So an ignition impulse
-//! reaches the transform, spreads across every bin, and paints a full width
-//! stripe across the waterfall on the frame it arrived.
-//!
-//! Which is exactly why it has to be removed before the transform. Afterwards
-//! it is no longer an impulse in any useful sense: it is a line across the whole
-//! spectrum, and nothing downstream can tell it from a hundred stations coming
-//! on at once.
-//!
-//! ## Why this does not eat the keying it is supposed to preserve
-//!
-//! The one thing the skimmer path must not lose is the keying envelope, and a
-//! blanker is a device for removing sudden rises. A keying edge is shaped by the
-//! transmitter and rises over milliseconds to the level of the signal; the
-//! threshold here is a multiple of the running level of the whole passband, so at
-//! the default it sits some fifteen decibels above anything a keying edge
-//! reaches. An impulse overshoots by far more, because it carries the energy of
-//! the whole spectrum into a handful of samples.
-//!
-//! The trade is in the threshold and it is stated as a setting for that reason.
-//! Lowered far enough this will start clipping keying edges, and the symptom is
-//! a decoder that reports elements shorter than they are.
-//!
-//! ## Why a delay line
-//!
-//! An impulse is recognized from the sample that crosses the threshold, and by
-//! then its leading edge has already gone past. Blanking forward from the
-//! detection leaves the front of the click in the signal, which is most of what
-//! makes a click visible on a spectrum. The signal is therefore delayed by half
-//! the window and the window is centred on the detection.
-//!
-//! The hole is filled with the last value before the event rather than with
-//! nought. Zeroing a stretch of a continuous signal substitutes one
-//! discontinuity for another, and the transform cannot tell the two apart.
+//! Scope: the samples that reach the transform and the keying detectors. The two blankers of the receiver chain run on the monitor thread and do not see these samples.
+//! Placement: ahead of the transform. After it an impulse is spread over every bin of one line and cannot be separated from signals.
+//! Threshold: a multiple of the running level of the reduced signal over the whole passband. An impulse concentrates the energy of the whole spectrum in a few samples and exceeds that level by a large factor. A keying edge of a signal that dominates the passband can exceed it as well; a threshold set too low clips such edges, and the decoders then report elements shorter than sent.
+//! Delay line: detection happens at the sample that crosses the threshold, after the leading edge has passed. The signal is delayed by half the window, so the window is centred on the detection.
+//! Fill: blanked samples are replaced by the last value before the event. Zeros would add a discontinuity of their own.
 
 use crate::audio::convert::Converter;
 use crate::config::settings::ChannelMode;
@@ -45,18 +11,10 @@ use crate::config::settings::ChannelMode;
 /// Longest window the blanker will hold, in samples.
 const MAX_WINDOW: usize = 64;
 
-/// Duration of the blanking window, in milliseconds.
-///
-/// Under a millisecond, because that is the duration of the event: an impulse
-/// that has not met a filter yet occupies a handful of samples. Longer would
-/// start removing signal either side of it for no reason.
+/// Duration of the blanking window, in milliseconds. An unfiltered impulse occupies a few samples; a longer window removes signal on both sides of it.
 const WINDOW_MS: f32 = 0.6;
 
-/// Time constant of the level the threshold is measured against, in seconds.
-///
-/// A tenth of a second is two orders above the length of a click and two below
-/// the length of a fade, which is the whole requirement: the level must not be
-/// lifted by the impulse and must not be left behind by propagation.
+/// Time constant of the level the threshold is measured against, in seconds. Two orders above the length of a click and two below the length of a fade.
 const BASELINE_S: f32 = 0.1;
 
 pub struct Blanker {
@@ -79,8 +37,7 @@ pub struct Blanker {
     /// Value the hole is filled with.
     held: [f32; 2],
 
-    /// Impulses acted on, for a readout that answers whether the setting is
-    /// doing anything at all.
+    /// Impulses acted on, for a readout.
     events: u64,
 }
 
@@ -104,10 +61,7 @@ impl Blanker {
         blanker
     }
 
-    /// Replans the window for a new sample rate.
-    ///
-    /// The delay line is discarded, which costs the window itself: a handful of
-    /// samples at any rate this reaches.
+    /// Replans the window for a new sample rate. The delay line is discarded, which loses one window of samples.
     pub fn set_rate(&mut self, rate: u32) {
         let rate = rate.max(1);
         if rate == self.rate {
@@ -117,8 +71,7 @@ impl Blanker {
 
         let fs = rate as f32;
         let mut window = ((WINDOW_MS * 0.001 * fs).round() as usize).clamp(3, MAX_WINDOW);
-        // Odd, so the delay is a whole number of samples and the window centres
-        // exactly on the detection rather than half a sample off.
+        // Odd, so the delay is a whole number of samples and the window is centred on the detection.
         if window % 2 == 0 {
             window += 1;
         }
@@ -142,10 +95,7 @@ impl Blanker {
         self.events
     }
 
-    /// Delay the stage introduces, in samples.
-    ///
-    /// Nought while it is off, because a stage that does nothing must not cost
-    /// latency either.
+    /// Delay the stage introduces, in samples. Nought while it is off.
     pub fn delay(&self) -> usize {
         if self.enabled {
             self.window / 2
@@ -165,11 +115,7 @@ impl Blanker {
     }
 
     /// Removes impulses from one block, in place.
-    ///
-    /// Both channels are blanked whichever one the detection came from. On a
-    /// quadrature pair an impulse is on both by construction, and on a real pair
-    /// the second channel is not read at all, so blanking it costs nothing and
-    /// keeps the two in step for anything that reads them together later.
+    /// Channels: both are blanked on a detection. On a quadrature pair an impulse is on both; on a real pair the second channel is not read downstream.
     pub fn process(&mut self, frames: &mut [[f32; 2]]) {
         if !self.enabled || self.delay.is_empty() {
             return;
@@ -177,15 +123,11 @@ impl Blanker {
         let window = self.window;
 
         for frame in frames.iter_mut() {
-            // Measured on the reduction rather than on either channel, because
-            // the reduction is the signal everything downstream actually reads.
+            // Measured on the reduction, which is the signal the display and the decoders read.
             let level = Converter::reduce(self.mode, *frame).abs();
             let hit = self.baseline > 1e-9 && level > self.baseline * self.threshold;
 
-            // The level is only updated on a sample that is not part of an
-            // event. Letting an impulse into the average is what makes a blanker
-            // stop working under heavy interference: the level rises to meet the
-            // clicks and the threshold is never crossed again.
+            // The level is updated only on samples outside an event. An impulse admitted to the average raises the threshold under heavy interference until no click crosses it.
             if !hit {
                 self.baseline += self.alpha * (level - self.baseline);
             }
@@ -197,9 +139,7 @@ impl Blanker {
             if hit {
                 if self.remaining == 0 {
                     self.events += 1;
-                    // The value held is the one about to leave the delay line,
-                    // which is the last sample before the event reached the
-                    // input.
+                    // The held value is the one leaving the delay line: the last sample before the event reached the input.
                     self.held = out;
                 }
                 self.remaining = window;

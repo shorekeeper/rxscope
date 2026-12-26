@@ -1,40 +1,9 @@
 //! Call sign extraction and the spot list.
-//!
-//! ## What a skimmer produces
-//!
-//! Not text. Text is what a decoder produces, and a decoder is one component of
-//! this. A skimmer produces a list: who was heard, on what frequency, how
-//! strongly, at what speed, when. Unique entries rather than lines, because the
-//! same station repeats its call several times per transmission and an operator
-//! deciding where to point the receiver wants one row per station.
-//!
-//! Reading that list out of a running text panel is what the operator is
-//! currently obliged to do, and it is the one job a machine does better: the
-//! call is a structured token, the frequency is already recorded per line, and
-//! the country follows from a table.
-//!
-//! ## Extraction
-//!
-//! A state machine over token structure rather than a pattern match over
-//! characters. Keying arrives with elements missing and characters merged, and a
-//! pattern loose enough to catch a real call is loose enough to catch a signal
-//! report as well. The structure is narrow: a prefix carrying at least one
-//! letter, then a digit, then one to four letters, with the whole thing
-//! delimited and optionally carrying portable qualifiers behind a solidus.
-//!
-//! False positives are the expensive failure, not false negatives. A station
-//! repeats its call, so a missed instance costs nothing and is recovered on the
-//! next repetition; an invented call sits in the list until it ages out and the
-//! operator has already tried to work it.
-//!
-//! ## Two markers that matter
-//!
-//! A line holding the call for contacts and a call following the station
-//! separator are different facts. The first says the station wants a contact,
-//! which is what makes it worth pointing a receiver at; the second names who is
-//! transmitting rather than who is being called, which is what stops the list
-//! filling with the call signs of stations that were merely addressed. Both are
-//! recorded per spot and neither is inferred from the other.
+//! What a skimmer produces: Not text. Text is what a decoder produces, and a decoder is one component of this. A skimmer produces a list: who was heard, on what frequency, how strongly, at what speed, when. Unique entries rather than lines, because the same station repeats its call several times per transmission and an operator deciding where to point the receiver wants one row per station.
+//! Reading that list out of a running text panel is what the operator is currently obliged to do, and it is the one job a machine does better: the call is a structured token, the frequency is already recorded per line, and the country follows from a table.
+//! Extraction: A state machine over token structure rather than a pattern match over characters. Keying arrives with elements missing and characters merged, and a pattern loose enough to catch a real call is loose enough to catch a signal report as well. The structure is narrow: a prefix carrying at least one letter, then a digit, then one to four letters, with the whole thing delimited and optionally carrying portable qualifiers behind a solidus.
+//! False positives are the expensive failure, not false negatives. A station repeats its call, so a missed instance costs nothing and is recovered on the next repetition; an invented call sits in the list until it ages out and the operator has already tried to work it.
+//! Two markers that matter: A line holding the call for contacts and a call following the station separator are different facts. The first says the station wants a contact, which is what makes it worth pointing a receiver at; the second names who is transmitting rather than who is being called, which is what stops the list filling with the call signs of stations that were merely addressed. Both are recorded per spot and neither is inferred from the other.
 
 pub mod cty;
 
@@ -47,47 +16,27 @@ use crate::core::Instant;
 use cty::{Prefixes, Resolved};
 
 /// Longest token examined.
-///
-/// A call with two qualifiers reaches about fifteen characters, and nothing
-/// longer is a call. The bound also stops a corrupt run of characters from being
-/// walked as a candidate.
+/// A call with two qualifiers reaches about fifteen characters, and nothing longer is a call. The bound also stops a corrupt run of characters from being walked as a candidate.
 const MAX_TOKEN: usize = 16;
 
 /// Frequency within which two sightings are one station, in hertz.
-///
-/// The receiver measures a carrier to a few hertz, and a station drifts by tens
-/// over a transmission. Wider than that would merge two stations working close
-/// together, which on a crowded band is the common case.
+/// The receiver measures a carrier to a few hertz, and a station drifts by tens over a transmission. Wider than that would merge two stations working close together, which on a crowded band is the common case.
 const SAME_STATION_HZ: f64 = 250.0;
 
 /// Seconds a spot survives without being heard again.
-///
-/// Half an hour covers a band session: a station heard at the start is still
-/// worth knowing about when the operator comes back round. Beyond that the
-/// propagation has changed and the entry is a claim about a band that no longer
-/// exists.
+/// Half an hour covers a band session: a station heard at the start is still worth knowing about when the operator comes back round. Beyond that the propagation has changed and the entry is a claim about a band that no longer exists.
 const RETIRE_S: f64 = 1800.0;
 
 /// Spots held at once.
-///
-/// A busy contest evening produces a few hundred. The cap exists so a session
-/// left running overnight does not grow without bound, and the oldest is
-/// discarded first because that is the one the operator has already read.
+/// A busy contest evening produces a few hundred. The cap exists so a session left running overnight does not grow without bound, and the oldest is discarded first because that is the one the operator has already read.
 const MAX_SPOTS: usize = 400;
 
 /// Appends checked against the history limit every so many spots.
-///
-/// Trimming reads the whole file, so it is paid on a counter rather than per
-/// spot. A quarter of the limit bounds the overshoot to something nobody
-/// notices.
+/// Trimming reads the whole file, so it is paid on a counter rather than per spot. A quarter of the limit bounds the overshoot to something nobody notices.
 const TRIM_EVERY: usize = 256;
 
 /// Tokens that pass the structure test and are not call signs.
-///
-/// Short and closed on purpose. The structure test rejects almost everything by
-/// itself: an abbreviation carries no digit, a signal report carries no leading
-/// letter, a serial number carries no letter at all. What remains is the handful
-/// of forms that genuinely look like a call and are not one.
+/// Short and closed on purpose. The structure test rejects almost everything by itself: an abbreviation carries no digit, a signal report carries no leading letter, a serial number carries no letter at all. What remains is the handful of forms that genuinely look like a call and are not one.
 const NOT_CALLS: &[&str] = &["QRZ", "QSL", "CQ", "DE", "5NN", "599", "K3", "K9"];
 
 /// One recognized call sign inside a line of text.
@@ -96,8 +45,7 @@ pub struct Found {
     /// Byte range inside the line, so the drawing can colour it in place.
     pub start: usize,
     pub end: usize,
-    /// True when the token before this one was the station separator, which
-    /// names the transmitting station rather than the one being addressed.
+    /// True when the token before this one was the station separator, which names the transmitting station rather than the one being addressed.
     pub from_de: bool,
     /// True when the line holds the call for contacts.
     pub cq: bool,
@@ -111,17 +59,14 @@ pub struct Spot {
     /// Audio frequency of the channel that produced it.
     pub hz: f32,
     /// Frequency on the air, nought while no dial reading was available.
-    ///
-    /// Recorded rather than derived at display time, because the dial moves and
-    /// a spot names where the station was when it was heard.
+    /// Recorded rather than derived at display time, because the dial moves and a spot names where the station was when it was heard.
     pub rf_hz: i64,
     /// Coordinated time of the first and the latest sighting.
     pub first: (u16, u16, u16),
     pub last: (u16, u16, u16),
     /// Monotonic instant of the latest sighting, for the age and the retirement.
     seen: Instant,
-    /// Sightings, which separates a station calling repeatedly from a single
-    /// instance that may well be a misread.
+    /// Sightings, which separates a station calling repeatedly from a single instance that may well be a misread.
     pub count: u32,
     pub snr_db: f32,
     pub wpm: f32,
@@ -146,13 +91,7 @@ impl Spot {
     }
 
     /// Confidence that the entry is a real station rather than a misread.
-    ///
-    /// Three independent pieces of evidence and they are weighted by how hard
-    /// each is to produce by accident. A call after the station separator is
-    /// almost impossible to invent, because the separator itself has to decode
-    /// correctly first. Repetition is next: a corrupt token twice in the same
-    /// form is unlikely. The call for contacts is the weakest, because it is two
-    /// characters and decodes readily out of noise.
+    /// Three independent pieces of evidence and they are weighted by how hard each is to produce by accident. A call after the station separator is almost impossible to invent, because the separator itself has to decode correctly first. Repetition is next: a corrupt token twice in the same form is unlikely. The call for contacts is the weakest, because it is two characters and decodes readily out of noise.
     pub fn confidence(&self) -> f32 {
         let mut score = 0.25f32;
         if self.from_de {
@@ -172,19 +111,13 @@ impl Spot {
 }
 
 /// Trims the punctuation a decoder leaves around a token.
-///
-/// The solidus survives because it is part of a portable call. Everything else
-/// that is not alphanumeric is either sent punctuation or a dropout marker, and
-/// neither belongs in the token being classified.
+/// The solidus survives because it is part of a portable call. Everything else that is not alphanumeric is either sent punctuation or a dropout marker, and neither belongs in the token being classified.
 fn trim(token: &str) -> &str {
     token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/')
 }
 
 /// True when the part has the shape of a call sign core.
-///
-/// The digit that separates the prefix from the suffix is the last digit in the
-/// part, which is what makes a suffix carrying no digit unambiguous and handles
-/// the prefixes that hold two.
+/// The digit that separates the prefix from the suffix is the last digit in the part, which is what makes a suffix carrying no digit unambiguous and handles the prefixes that hold two.
 fn is_core(part: &str) -> bool {
     let bytes = part.as_bytes();
     if bytes.len() < 3 || bytes.len() > 8 {
@@ -202,17 +135,14 @@ fn is_core(part: &str) -> bool {
     let prefix = &bytes[..split];
     let suffix = &bytes[split + 1..];
 
-    // A prefix of three characters is real, as in the southern African
-    // allocations, and one of four is not.
+    // A prefix of three characters is real, as in the southern African allocations, and one of four is not.
     if prefix.is_empty() || prefix.len() > 3 {
         return false;
     }
     if !prefix.iter().any(|b| b.is_ascii_alphabetic()) {
         return false;
     }
-    // A suffix carrying a digit exists in special event calls and is rare
-    // enough that admitting it would cost more in false positives than it
-    // recovers.
+    // A suffix carrying a digit exists in special event calls and is rare enough that admitting it would cost more in false positives than it recovers.
     if suffix.is_empty() || suffix.len() > 4 || !suffix.iter().all(|b| b.is_ascii_alphabetic()) {
         return false;
     }
@@ -257,11 +187,7 @@ pub fn is_callsign(token: &str, min_len: usize) -> bool {
 }
 
 /// Part of a call the country lookup is keyed on.
-///
-/// A leading part shorter than the core is the allocation the station is
-/// operating from, which is what decides the country: a German operator in the
-/// Canary Islands is a Canary Islands station for every purpose a spot serves.
-/// A trailing part is a portable indicator and says nothing about where.
+/// A leading part shorter than the core is the allocation the station is operating from, which is what decides the country: a German operator in the Canary Islands is a Canary Islands station for every purpose a spot serves. A trailing part is a portable indicator and says nothing about where.
 pub fn lookup_key(call: &str) -> String {
     let upper = call.to_ascii_uppercase();
     let parts: Vec<&str> = upper.split('/').collect();
@@ -284,19 +210,14 @@ pub fn lookup_key(call: &str) -> String {
 }
 
 /// Finds every call sign in one line.
-///
-/// The partial flag holds back the final token, which is still growing while a
-/// line is being assembled: a call is not distinguishable from its own prefix
-/// until the character after it has arrived.
+/// The partial flag holds back the final token, which is still growing while a line is being assembled: a call is not distinguishable from its own prefix until the character after it has arrived.
 pub fn extract(text: &str, min_len: usize, partial: bool, out: &mut Vec<Found>) {
     out.clear();
     if text.is_empty() {
         return;
     }
 
-    // The call for contacts is a property of the line rather than of a token, so
-    // it is settled before anything is emitted. Scanned as a delimited token so
-    // it is not found inside a word.
+    // The call for contacts is a property of the line rather than of a token, so it is settled before anything is emitted. Scanned as a delimited token so it is not found inside a word.
     let upper = text.to_ascii_uppercase();
     let cq = upper.split_whitespace().any(|t| trim(t) == "CQ");
 
@@ -320,9 +241,7 @@ pub fn extract(text: &str, min_len: usize, partial: bool, out: &mut Vec<Found>) 
         }
 
         if is_callsign(token, min_len) {
-            // The byte range is found by offset rather than by search, so a
-            // call repeated in the same line colours the instance that was
-            // matched rather than the first one.
+            // The byte range is found by offset rather than by search, so a call repeated in the same line colours the instance that was matched rather than the first one.
             let start = raw.as_ptr() as usize - text.as_ptr() as usize;
             let inner = token.as_ptr() as usize - raw.as_ptr() as usize;
             out.push(Found {
@@ -342,10 +261,7 @@ pub struct Book {
     /// Notes from the operator maintained list, keyed by call.
     local: HashMap<String, String>,
     /// Resolutions already computed.
-    ///
-    /// The lookup is a handful of hash probes, so the memo is not there for
-    /// speed: it is there because a resolution allocates four strings, and a
-    /// station repeating its call would allocate them on every sighting.
+    /// The lookup is a handful of hash probes, so the memo is not there for speed: it is there because a resolution allocates four strings, and a station repeating its call would allocate them on every sighting.
     memo: HashMap<String, Option<Resolved>>,
     memo_limit: usize,
     spots: Vec<Spot>,
@@ -377,9 +293,7 @@ impl Book {
     }
 
     /// Rereads whatever the settings name.
-    ///
-    /// The memo is discarded, because an entry in it was resolved through a
-    /// database that may have just been replaced.
+    /// The memo is discarded, because an entry in it was resolved through a database that may have just been replaced.
     pub fn reload(&mut self, settings: &CallsignSettings) {
         self.memo.clear();
         self.memo_limit = settings.cache_entries.max(64) as usize;
@@ -417,10 +331,7 @@ impl Book {
     }
 
     /// Reads the operator maintained list.
-    ///
-    /// One call per line, optionally followed by a note after a comma or a
-    /// space. Free form on purpose: the file is edited by hand and a format
-    /// that refuses a line is a format that loses a note.
+    /// One call per line, optionally followed by a note after a comma or a space. Free form on purpose: the file is edited by hand and a format that refuses a line is a format that loses a note.
     fn load_local(&mut self, path: &Path) {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -469,9 +380,7 @@ impl Book {
             return cached.clone();
         }
         let resolved = self.prefixes.resolve(&key);
-        // Cleared wholesale rather than evicted one at a time. A least recently
-        // used order would need a second structure to maintain, and the miss
-        // cost here is a handful of hash probes.
+        // Cleared wholesale rather than evicted one at a time. A least recently used order would need a second structure to maintain, and the miss cost here is a handful of hash probes.
         if self.memo.len() >= self.memo_limit {
             self.memo.clear();
         }
@@ -480,11 +389,7 @@ impl Book {
     }
 
     /// Records one sighting.
-    ///
-    /// The frequency on the air is optional, because a receiver with no
-    /// transceiver attached still produces a usable list: the audio frequency
-    /// identifies the station within the session even though it means nothing
-    /// outside it.
+    /// The frequency on the air is optional, because a receiver with no transceiver attached still produces a usable list: the audio frequency identifies the station within the session even though it means nothing outside it.
     #[allow(clippy::too_many_arguments)]
     pub fn observe(
         &mut self,
@@ -499,9 +404,7 @@ impl Book {
     ) {
         let call = call.to_ascii_uppercase();
 
-        // Matched on the call and the frequency together. The call alone would
-        // merge a station that moved across the band, and the frequency alone
-        // would merge two stations working next to each other.
+        // Matched on the call and the frequency together. The call alone would merge a station that moved across the band, and the frequency alone would merge two stations working next to each other.
         let existing = self.spots.iter().position(|s| {
             if s.call != call {
                 return false;
@@ -525,9 +428,7 @@ impl Book {
             if let Some(rf) = rf_hz {
                 spot.rf_hz = rf;
             }
-            // The strongest and the fastest reading are kept rather than the
-            // latest. A station fades within a transmission, and the figure
-            // worth reporting is what it reached rather than where it ended.
+            // The strongest and the fastest reading are kept rather than the latest. A station fades within a transmission, and the figure worth reporting is what it reached rather than where it ended.
             if snr_db > spot.snr_db {
                 spot.snr_db = snr_db;
             }
@@ -569,9 +470,7 @@ impl Book {
         self.append_history(&spot);
         self.spots.push(spot);
 
-        // The oldest sighting is discarded rather than the oldest entry. A
-        // station heard an hour ago and again a minute ago is current, and its
-        // first sighting says nothing about whether it is worth keeping.
+        // The oldest sighting is discarded rather than the oldest entry. A station heard an hour ago and again a minute ago is current, and its first sighting says nothing about whether it is worth keeping.
         if self.spots.len() > MAX_SPOTS {
             if let Some(oldest) = self
                 .spots
@@ -588,9 +487,7 @@ impl Book {
     }
 
     /// Retires entries nothing has been heard from.
-    ///
-    /// Sorted by frequency afterwards, so the list reads the way a dial turns
-    /// and a row does not move under the pointer when a station is heard again.
+    /// Sorted by frequency afterwards, so the list reads the way a dial turns and a row does not move under the pointer when a station is heard again.
     pub fn tick(&mut self) {
         self.spots.retain(|s| s.age_s() < RETIRE_S);
         self.spots.sort_by(|a, b| {
@@ -601,10 +498,7 @@ impl Book {
     }
 
     /// Appends one spot to the history file.
-    ///
-    /// Only a first sighting is written. A repetition carries nothing the file
-    /// does not already hold, and writing each one would make the file a copy of
-    /// the transcript rather than a list of stations.
+    /// Only a first sighting is written. A repetition carries nothing the file does not already hold, and writing each one would make the file a copy of the transcript rather than a list of stations.
     fn append_history(&mut self, spot: &Spot) {
         let path = match self.history.as_ref() {
             Some(p) => p.clone(),
@@ -650,9 +544,7 @@ impl Book {
             }
             Err(e) => {
                 crate::log_warn!("callsign", "cannot append to {}: {}", path.display(), e);
-                // Dropped rather than retried per spot. A directory that cannot
-                // be written to will not become writable during the session, and
-                // one warning is worth more than one per station.
+                // Dropped rather than retried per spot. A directory that cannot be written to will not become writable during the session, and one warning is worth more than one per station.
                 self.history = None;
                 return;
             }
@@ -692,9 +584,7 @@ impl Book {
     }
 
     /// Scans one line and records whatever it holds.
-    ///
-    /// The signal figures are handed in rather than looked up, because the
-    /// caller knows which channel produced the line and this does not.
+    /// The signal figures are handed in rather than looked up, because the caller knows which channel produced the line and this does not.
     #[allow(clippy::too_many_arguments)]
     pub fn scan(
         &mut self,
@@ -711,8 +601,7 @@ impl Book {
         }
         let min = settings.min_callsign_length as usize;
 
-        // The scratch is moved out because the recording borrows the book
-        // mutably while the spans are being read.
+        // The scratch is moved out because the recording borrows the book mutably while the spans are being read.
         let mut found = std::mem::take(&mut self.found);
         extract(text, min, partial, &mut found);
         for item in &found {
@@ -747,9 +636,7 @@ mod tests {
 
     #[test]
     fn the_separator_names_the_transmitting_station() {
-        // The distinction the list is built on: one of these two stations is
-        // sending and the other is being addressed, and only the first is
-        // evidence of anything.
+        // The distinction the list is built on: one of these two stations is sending and the other is being addressed, and only the first is evidence of anything.
         let text = "UA3XYZ DE DL1ABC K";
         let mut found = Vec::new();
         extract(text, 4, false, &mut found);
@@ -769,9 +656,7 @@ mod tests {
 
     #[test]
     fn the_ordinary_exchange_is_not_a_call_sign() {
-        // Everything a contact is made of passes through the extractor, and
-        // almost all of it has to be refused: a report, a serial, an
-        // abbreviation, a prosign.
+        // Everything a contact is made of passes through the extractor, and almost all of it has to be refused: a report, a serial, an abbreviation, a prosign.
         assert!(spans("TNX FER QSO 599 5NN 73 GL ES CUL AGN").is_empty());
         assert!(spans("RST 599 599 QTH MOSCOW OP IVAN").is_empty());
         assert!(spans("<BK> R R TU <SK>").is_empty());
@@ -786,8 +671,7 @@ mod tests {
 
     #[test]
     fn the_country_is_keyed_on_where_the_station_is() {
-        // A visiting operator is a station of the country being visited, which
-        // is the leading part rather than the core.
+        // A visiting operator is a station of the country being visited, which is the leading part rather than the core.
         assert_eq!(lookup_key("EA8/DL1ABC"), "EA8");
         assert_eq!(lookup_key("DL1ABC/P"), "DL1ABC");
         assert_eq!(lookup_key("DL1ABC"), "DL1ABC");
@@ -795,10 +679,7 @@ mod tests {
 
     #[test]
     fn a_growing_line_holds_back_its_last_token() {
-        // The reason the flag exists: a prefix is indistinguishable from the
-        // call it will become until the character after it arrives, and a spot
-        // created from the prefix would sit in the list as a station that does
-        // not exist.
+        // The reason the flag exists: a prefix is indistinguishable from the call it will become until the character after it arrives, and a spot created from the prefix would sit in the list as a station that does not exist.
         let mut found = Vec::new();
         extract("CQ DE UA3XY", 4, true, &mut found);
         assert!(found.is_empty());

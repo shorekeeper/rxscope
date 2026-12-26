@@ -1,46 +1,17 @@
 //! Impulse blankers.
-//!
-//! Two of them, on two time scales, and the reason is that an impulse changes
-//! shape as it travels through the chain.
-//!
-//! Ahead of the filter an impulse is still an impulse: a few samples reaching
-//! every part of the spectrum at once, far above the surrounding level. It is
-//! cheapest to remove there, because a short window covers the whole of it.
-//!
-//! What survives the filter is the impulse response of that filter, which is as
-//! long as the filter is and no longer looks like an impulse at all. A detector
-//! tuned for the first case sees nothing; one tuned for the second would blank
-//! a substantial part of every real signal if it were applied first. Hence two,
-//! with different windows and different baselines.
-//!
-//! ## Why a delay line
-//!
-//! An impulse is recognized from the sample that exceeds the threshold, but by
-//! then its leading edge is already past. Blanking from the detection point
-//! forward leaves the front of the click audible, which is most of what makes a
-//! click objectionable. The signal is therefore delayed by half the blanking
-//! window and the window is centred on the detection, so the whole event is
-//! covered.
-//!
-//! ## Why the hole is filled rather than zeroed
-//!
-//! Zeroing a stretch of a continuous signal substitutes one discontinuity for
-//! another, and on a narrow filter the substitute rings just as the original
-//! did. The blanked samples are replaced by the last value before the event
-//! instead, which for a window of a few samples is a good enough continuation
-//! and introduces no new edge.
+//! Two instances run on two time scales, one on each side of the filter.
+//! Wide: ahead of the filter an impulse is a few samples far above the surrounding level, and a short window covers it.
+//! Narrow: after the filter the impulse has become the impulse response of the filter and lasts as long as the filter does, so it needs a longer window and a baseline of its own.
+//! Delay line: detection happens at the sample that exceeds the threshold, after the leading edge has passed. The signal is delayed by half the window, so the window is centred on the detection.
+//! Fill: blanked samples are replaced by the last value before the event. Zeros would add a discontinuity that rings in a narrow filter as the impulse did.
 
 use super::iq::Complex;
 
 /// Longest window either blanker will hold, in samples.
 const MAX_WINDOW: usize = 64;
 
-/// Rate the baseline follows the signal, per sample, at the decoder rate.
-///
-/// The baseline has to sit above the noise and below an impulse, so it must be
-/// slow enough that a click does not lift it and fast enough that a fade does
-/// not leave it stranded. A time constant of a tenth of a second is two orders
-/// of magnitude above a click and two below a fade.
+/// Time constant of the baseline, in seconds.
+/// Two orders of magnitude above the length of a click, so a click does not lift it, and two below the length of a fade, so it follows one.
 const BASELINE_TAU_S: f32 = 0.1;
 
 pub struct Blanker {
@@ -61,22 +32,17 @@ pub struct Blanker {
     /// Value the hole is filled with.
     held: Complex,
 
-    /// Events acted on, for a readout that answers whether the setting is doing
-    /// anything at all.
+    /// Events acted on, for a readout.
     events: u64,
 }
 
 impl Blanker {
     /// Builds a blanker with a window stated in milliseconds.
-    ///
-    /// The wide one wants a window of a fraction of a millisecond, which is the
-    /// duration of the impulse itself. The narrow one wants a window of a few
-    /// milliseconds, which is the duration of what the filter turned it into.
+    /// The wide one wants a window of a fraction of a millisecond, which is the duration of the impulse itself. The narrow one wants a window of a few milliseconds, which is the duration of what the filter turned it into.
     pub fn new(rate: u32, window_ms: f32) -> Blanker {
         let fs = rate.max(1) as f32;
         let window = ((window_ms * 0.001 * fs).round() as usize).clamp(3, MAX_WINDOW);
-        // Odd, so the delay is a whole number of samples and the window centres
-        // exactly on the detection rather than half a sample off.
+        // Odd, so the delay is a whole number of samples and the window centres exactly on the detection rather than half a sample off.
         let window = if window % 2 == 0 { window + 1 } else { window };
 
         Blanker {
@@ -102,8 +68,7 @@ impl Blanker {
         self.events
     }
 
-    /// Delay the stage introduces, in samples. Nought while it is off, because
-    /// a stage that does nothing must not cost latency either.
+    /// Delay the stage introduces, in samples. Nought while it is off.
     pub fn delay(&self) -> usize {
         if self.enabled {
             self.window / 2
@@ -131,10 +96,7 @@ impl Blanker {
         let level = z.magnitude();
         let hit = self.baseline > 1e-9 && level > self.baseline * self.threshold;
 
-        // The baseline is only updated on a sample that is not part of an event.
-        // Letting an impulse into the average is what makes a blanker stop
-        // working under heavy interference: the baseline rises to meet the
-        // clicks and the threshold is never crossed again.
+        // The baseline is updated only on samples outside an event. An impulse admitted to the average raises the threshold under heavy interference until no click crosses it.
         if !hit {
             self.baseline += self.alpha * (level - self.baseline);
         }
@@ -146,8 +108,7 @@ impl Blanker {
         if hit {
             if self.remaining == 0 {
                 self.events += 1;
-                // The value held is the one about to leave the delay line, which
-                // is the last sample before the event reached the input.
+                // The value held is the one about to leave the delay line, which is the last sample before the event reached the input.
                 self.held = out;
             }
             self.remaining = self.window;

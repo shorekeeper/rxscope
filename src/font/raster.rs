@@ -1,25 +1,14 @@
 //! Glyph rasterizer.
-//!
-//! The method is signed area accumulation. Every edge deposits a signed
-//! coverage delta into the cells it crosses; a prefix sum over the whole
-//! buffer then turns those deltas into per pixel coverage. Compared to a
-//! sorted edge list this needs no sorting, handles self intersecting outlines
-//! reasonably and produces exact analytic antialiasing for straight edges.
-//!
-//! The accumulation runs across row boundaries on purpose: a closed contour
-//! contributes a net zero per row, so the running sum returns to zero at the
-//! end of each row as long as the bitmap is wide enough to contain the glyph.
-//!
-//! Coordinates are device pixels with y pointing down. The caller converts
-//! from font units and flips the axis.
+//! The method is signed area accumulation. Every edge deposits a signed coverage delta into the cells it crosses; a prefix sum over the whole buffer then turns those deltas into per pixel coverage. Compared to a sorted edge list this needs no sorting, handles self intersecting outlines reasonably and produces exact analytic antialiasing for straight edges.
+//! The accumulation runs across row boundaries on purpose: a closed contour contributes a net zero per row, so the running sum returns to zero at the end of each row as long as the bitmap is wide enough to contain the glyph.
+//! Coordinates are device pixels with y pointing down. The caller converts from font units and flips the axis.
 
 use crate::font::ttf::{Outline, Point};
 
 pub struct Rasterizer {
     width: usize,
     height: usize,
-    /// Signed coverage deltas. Four extra cells absorb the writes one column
-    /// past the right edge that the edge routine can produce.
+    /// Signed coverage deltas. Four extra cells absorb the writes one column past the right edge that the edge routine can produce.
     area: Vec<f32>,
     /// Reused buffer for transformed contour points.
     scratch: Vec<Point>,
@@ -44,13 +33,9 @@ impl Rasterizer {
     }
 
     /// Draws all contours of an outline.
-    ///
-    /// The mapping is x_device = x_font * scale - origin_x and
-    /// y_device = origin_y - y_font * scale, where origin_x is the left edge
-    /// of the bitmap in scaled font space and origin_y is its top edge.
+    /// The mapping is x_device = x_font * scale - origin_x and y_device = origin_y - y_font * scale, where origin_x is the left edge of the bitmap in scaled font space and origin_y is its top edge.
     pub fn fill(&mut self, outline: &Outline, scale: f32, origin_x: f32, origin_y: f32) {
-        // The scratch buffer is moved out so the emit routine can borrow the
-        // rasterizer mutably while reading the points.
+        // The scratch buffer is moved out so the emit routine can borrow the rasterizer mutably while reading the points.
         let mut points = std::mem::take(&mut self.scratch);
         for contour in &outline.contours {
             points.clear();
@@ -68,10 +53,7 @@ impl Rasterizer {
     }
 
     /// Walks one contour and converts it into line and quadratic segments.
-    ///
-    /// TrueType contours may start on an off curve point and may place two
-    /// control points in a row, in which case an on curve point is implied
-    /// halfway between them.
+    /// TrueType contours may start on an off curve point and may place two control points in a row, in which case an on curve point is implied halfway between them.
     fn emit_contour(&mut self, pts: &[Point]) {
         let n = pts.len();
         if n < 2 {
@@ -112,8 +94,7 @@ impl Rasterizer {
             }
         }
 
-        // Close the loop. A zero length segment is rejected by the edge
-        // routine, so closing an already closed contour is harmless.
+        // Close the loop. A zero length segment is rejected by the edge routine, so closing an already closed contour is harmless.
         match control {
             Some((cx, cy)) => self.quad(cur_x, cur_y, cx, cy, start_x, start_y),
             None => self.line(cur_x, cur_y, start_x, start_y),
@@ -121,10 +102,7 @@ impl Rasterizer {
     }
 
     /// Flattens a quadratic segment into straight edges.
-    ///
-    /// The subdivision count comes from the deviation of the control point
-    /// from the chord midpoint. The fourth root keeps the flattening error
-    /// proportional to the tolerance rather than to the curve size.
+    /// The subdivision count comes from the deviation of the control point from the chord midpoint. The fourth root keeps the flattening error proportional to the tolerance rather than to the curve size.
     fn quad(&mut self, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32) {
         let dev_x = x0 - 2.0 * cx + x1;
         let dev_y = y0 - 2.0 * cy + y1;
@@ -153,10 +131,7 @@ impl Rasterizer {
     }
 
     /// Accumulates the signed coverage of one straight edge.
-    ///
-    /// The edge is processed one scanline at a time. Within a scanline the
-    /// exact trapezoid area to the left of the edge is distributed over the
-    /// touched cells, which is what makes the antialiasing analytic.
+    /// The edge is processed one scanline at a time. Within a scanline the exact trapezoid area to the left of the edge is distributed over the touched cells, which is what makes the antialiasing analytic.
     fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
         if (y0 - y1).abs() <= f32::EPSILON {
             // Horizontal edges contribute nothing to the vertical sweep.
@@ -190,14 +165,12 @@ impl Rasterizer {
             let right_i = right_ceil as i32;
 
             if right_i <= left_i + 1 {
-                // The edge stays inside a single cell; split the area between
-                // that cell and its right neighbour by the horizontal centre.
+                // The edge stays inside a single cell; split the area between that cell and its right neighbour by the horizontal centre.
                 let mid = 0.5 * (x + x_next) - left_floor;
                 self.add(row, left_i, d - d * mid);
                 self.add(row, left_i + 1, d * mid);
             } else {
-                // The edge spans several cells. The first and last cells get
-                // triangular pieces, the middle cells get equal slices.
+                // The edge spans several cells. The first and last cells get triangular pieces, the middle cells get equal slices.
                 let inv_span = (right - left).recip();
                 let first_frac = left - left_floor;
                 let first_area = 0.5 * inv_span * (1.0 - first_frac) * (1.0 - first_frac);
@@ -223,9 +196,7 @@ impl Rasterizer {
         }
     }
 
-    /// Adds a delta to one cell. Columns left of the canvas are folded into
-    /// column zero so the running sum stays correct for a shape that starts
-    /// outside the bitmap; columns past the end land in the slack cells.
+    /// Adds a delta to one cell. Columns left of the canvas are folded into column zero so the running sum stays correct for a shape that starts outside the bitmap; columns past the end land in the slack cells.
     #[inline]
     fn add(&mut self, row: usize, column: i32, value: f32) {
         let column = column.max(0) as usize;
@@ -234,8 +205,7 @@ impl Rasterizer {
         }
     }
 
-    /// Runs the prefix sum and writes an eight bit coverage mask.
-    /// The gamma table is applied here so the atlas holds final values.
+    /// Runs the prefix sum and writes an eight bit coverage mask. The gamma table is applied here so the atlas holds final values.
     pub fn finish(&self, gamma: &[u8; 256], out: &mut Vec<u8>) {
         let count = self.width * self.height;
         out.clear();
@@ -244,8 +214,7 @@ impl Rasterizer {
         let mut acc = 0.0f32;
         for i in 0..count {
             acc += self.area[i];
-            // The absolute value implements a non zero style fill; overlapping
-            // contours saturate instead of cancelling.
+            // The absolute value implements a non zero style fill; overlapping contours saturate instead of cancelling.
             let coverage = acc.abs().min(1.0);
             out.push(gamma[(coverage * 255.0) as usize]);
         }

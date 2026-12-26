@@ -1,9 +1,5 @@
 //! Waterfall palettes.
-//!
-//! Each map is a short list of key colours interpolated linearly into a two
-//! hundred and fifty six entry table. Linear interpolation in sRGB is not
-//! perceptually uniform, but the key points are chosen close enough together
-//! that the visible banding stays below the noise of the display itself.
+//! Each map is a short list of key colours interpolated linearly into a two hundred and fifty six entry table. Linear interpolation in sRGB is not perceptually uniform, but the key points are chosen close enough together that the visible banding stays below the noise of the display itself.
 
 use crate::config::settings::ColorMap;
 

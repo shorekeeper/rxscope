@@ -1,43 +1,16 @@
 //! Ring segment format.
-//!
-//! ## What the format has to do
-//!
-//! Three requirements, and the third is the one that rules out every existing
-//! container.
-//!
-//! It must be writable from a thread that must not stall. That rules out
-//! compression on the recording path: an encoder that occasionally takes a
-//! millisecond longer than usual is an encoder that occasionally loses a block,
-//! and a hole in a recording cannot be recovered from. The samples are
-//! therefore stored raw and the compression happens on export, where a stall
-//! costs nothing.
-//!
-//! It must be seekable by arithmetic. Scrubbing a recording like live audio
-//! means landing on a position in constant time, so every block is the same
-//! size and the offset of block n is a multiplication.
-//!
-//! It must carry what turns audio back into a picture of a band. A recording
-//! that holds only samples can be played; one that holds the dial frequency
-//! beside them can be replayed, with the spectrum labelled on the air and the
-//! markers where they were. That is the whole difference between a sound file
-//! and a record of a reception.
-//!
-//! ## Layout
-//!
+//! Requirements:
+//! No stall on write: the recording thread must not lose a block, so samples are stored raw and compression happens on export.
+//! Seek by arithmetic: every block has the same size, so the offset of block n is a multiplication.
+//! Reception state: each block carries the dial frequency and mode, so a replay labels the spectrum on the air and places the markers where they were.
+//! Layout:
 //! ```text
 //!   header, 64 bytes
 //!   block 0: marker, 32 bytes, then block_len frames
 //!   block 1: ...
 //! ```
-//!
-//! Everything is little endian, stated rather than inherited: the file may be
-//! copied to another machine, and a reader that assumed the host order would
-//! read a frequency of several terabytes rather than failing.
-//!
-//! The block count in the header is patched when the segment closes and is a
-//! cross check rather than the truth. The truth is the file length, because a
-//! process that died holds a header written before the samples were and a
-//! reader that trusted it would report an empty recording.
+//! Byte order: little endian throughout, independent of the host, so a file copied to another machine reads the same.
+//! Block count: patched into the header when the segment closes, as a cross check. The file length decides, because a segment left by a process that died holds a count of nought.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -45,8 +18,7 @@ use std::path::Path;
 
 use crate::core::{Error, Result};
 
-/// Four bytes at the head of every segment. Version is separate so a later
-/// layout is refused rather than misread.
+/// Four bytes at the head of every segment. Version is separate so a later layout is refused rather than misread.
 pub const MAGIC: [u8; 4] = *b"RXR1";
 pub const VERSION: u16 = 1;
 
@@ -78,10 +50,7 @@ impl SampleFormat {
 }
 
 /// Flags in the header.
-///
-/// The quadrature flag is not cosmetic: a replay that treated a pair as two
-/// copies of one channel would fold the spectrum about nought and every signal
-/// below the tuning point would appear above it.
+/// The quadrature flag is not cosmetic: a replay that treated a pair as two copies of one channel would fold the spectrum about nought and every signal below the tuning point would appear above it.
 pub const FLAG_COMPLEX: u8 = 0x01;
 
 /// Flags in a block marker.
@@ -89,9 +58,7 @@ pub const MARK_DIAL_VALID: u8 = 0x01;
 pub const MARK_SDR_MODE: u8 = 0x02;
 
 /// What was true at the start of one block.
-///
-/// Sampled per block rather than per sample, because none of it moves faster
-/// than an operator can turn a dial, and per sample it would outweigh the audio.
+/// Sampled per block rather than per sample, because none of it moves faster than an operator can turn a dial, and per sample it would outweigh the audio.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Marker {
     /// Frequency the transceiver reported, meaningful only with the flag set.
@@ -101,9 +68,7 @@ pub struct Marker {
     /// Levels, so a scrub bar can be drawn without decoding the audio.
     pub peak_db: f32,
     pub rms_db: f32,
-    /// Transceiver mode code, zero when unknown. The mapping is the one the
-    /// control library uses, kept as a number so this format does not depend on
-    /// its enumeration.
+    /// Transceiver mode code, zero when unknown. The mapping is the one the control library uses, kept as a number so this format does not depend on its enumeration.
     pub mode: u8,
     /// Which side of the dial the audio sits on, zero when unknown.
     pub sideband: u8,
@@ -155,11 +120,7 @@ pub struct Info {
     /// Wall clock of the first sample, seconds since the epoch.
     pub start_unix: i64,
     /// Monotonic counter at the same instant.
-    ///
-    /// Held beside the wall clock because the two answer different questions. A
-    /// wall clock names the moment for an operator; a monotonic counter tells
-    /// whether two segments are contiguous, which a wall clock cannot after a
-    /// clock adjustment.
+    /// Held beside the wall clock because the two answer different questions. A wall clock names the moment for an operator; a monotonic counter tells whether two segments are contiguous, which a wall clock cannot after a clock adjustment.
     pub start_ticks: i64,
 }
 
@@ -186,10 +147,7 @@ pub struct Writer {
 
 impl Writer {
     /// Creates a segment and writes its header.
-    ///
-    /// The header is written up front with a block count of nought. A reader
-    /// derives the count from the file length, so a segment left behind by a
-    /// process that died is still readable up to its last whole block.
+    /// The header is written up front with a block count of nought. A reader derives the count from the file length, so a segment left behind by a process that died is still readable up to its last whole block.
     pub fn create(path: &Path, info: Info) -> Result<Writer> {
         if let Some(directory) = path.parent() {
             if !directory.as_os_str().is_empty() {
@@ -239,10 +197,7 @@ impl Writer {
     }
 
     /// Writes one whole block.
-    ///
-    /// A short slice is refused rather than padded. Padding would put silence in
-    /// the middle of a recording and nothing downstream could tell it from a
-    /// transmitter that stopped; the caller accumulates until it has a block.
+    /// A short slice is refused rather than padded. Padding would put silence in the middle of a recording and nothing downstream could tell it from a transmitter that stopped; the caller accumulates until it has a block.
     pub fn write_block(&mut self, marker: &Marker, frames: &[[f32; 2]]) -> Result<()> {
         if frames.len() != self.info.block_len {
             return Err(Error::io("a block write must carry exactly one block"));
@@ -258,10 +213,7 @@ impl Writer {
             SampleFormat::I16 => {
                 for (i, frame) in frames.iter().enumerate() {
                     for c in 0..channels {
-                        // Clipped rather than wrapped. A wrap turns an overload
-                        // into full scale noise of the opposite sign, which on a
-                        // spectrum reads as a wideband burst that was never on
-                        // the air.
+                        // Clipped rather than wrapped. A wrap turns an overload into full scale noise of the opposite sign, which on a spectrum reads as a wideband burst that was never on the air.
                         let v = (frame[c].clamp(-1.0, 1.0) * 32767.0) as i16;
                         let at = (i * channels + c) * 2;
                         body[at..at + 2].copy_from_slice(&v.to_le_bytes());
@@ -284,9 +236,7 @@ impl Writer {
     }
 
     /// Patches the block count and flushes.
-    ///
-    /// The count is a cross check rather than the truth, so a failure here
-    /// leaves a usable file and is reported instead of being retried.
+    /// The count is a cross check rather than the truth, so a failure here leaves a usable file and is reported instead of being retried.
     pub fn finish(mut self) -> Result<u32> {
         let count = self.blocks;
         self.file.seek(SeekFrom::Start(20))?;
@@ -348,9 +298,7 @@ impl Reader {
             start_ticks,
         };
 
-        // Derived rather than read. A segment left by a process that died holds
-        // a count of nought, and trusting it would report an empty recording of
-        // a file that plainly has content.
+        // Derived rather than read. A segment left by a process that died holds a count of nought, and trusting it would report an empty recording of a file that plainly has content.
         let len = file.metadata()?.len();
         let body = len.saturating_sub(HEADER_BYTES as u64);
         let blocks = (body / info.block_bytes() as u64) as usize;
@@ -372,9 +320,7 @@ impl Reader {
     }
 
     /// Reads one block into the destination, which is cleared first.
-    ///
-    /// The seek is a multiplication because every block is the same size, which
-    /// is the whole reason the format has no variable length anything.
+    /// The seek is a multiplication because every block is the same size, which is the whole reason the format has no variable length anything.
     pub fn read_block(
         &mut self,
         index: usize,
@@ -406,10 +352,7 @@ impl Reader {
                         let v = i16::from_le_bytes(body[at..at + 2].try_into().unwrap());
                         frame[c] = v as f32 / 32768.0;
                     }
-                    // A single channel segment duplicates rather than leaving
-                    // the second slot silent: everything downstream reduces the
-                    // pair, and a silent slot would halve the level under the
-                    // mix setting.
+                    // A single channel segment duplicates rather than leaving the second slot silent: everything downstream reduces the pair, and a silent slot would halve the level under the mix setting.
                     if channels == 1 {
                         frame[1] = frame[0];
                     }
@@ -435,10 +378,7 @@ impl Reader {
     }
 
     /// Reads only the marker of a block.
-    ///
-    /// Used to build a timeline: the levels and the dial of a whole segment are
-    /// a few kilobytes of markers rather than several megabytes of audio, so a
-    /// scrub bar can be drawn without touching the samples at all.
+    /// Used to build a timeline: the levels and the dial of a whole segment are a few kilobytes of markers rather than several megabytes of audio, so a scrub bar can be drawn without touching the samples at all.
     pub fn read_marker(&mut self, index: usize) -> Result<Marker> {
         if index >= self.blocks {
             return Ok(Marker::default());

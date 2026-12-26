@@ -1,28 +1,7 @@
-//! Horizontal axis of the display.
-//!
-//! Every conversion between a position on the screen and a frequency goes
-//! through here. Before this existed the same arithmetic appeared in the grid,
-//! in four kinds of marker, in the click handler and in the cursor readout, and
-//! two of those had already drifted: the grid was labelled on the air while the
-//! trace underneath it was drawn in audio, so a change to the correction moved
-//! one and not the other.
-//!
-//! ## Three facts the axis carries
-//!
-//! The full span. What the transform represents, from nought to the Nyquist
-//! frequency on a real input and from minus it to plus it on a complex one.
-//!
-//! The view. The part of that span currently drawn. Everything downstream reads
-//! the view and nothing reads the full span except the two places that index
-//! into data laid out over it: the bin selection of the trace and the texture
-//! coordinates of the waterfall. That is why zoom costs almost nothing here and
-//! would have cost a rewrite anywhere else.
-//!
-//! The direction. A spectrum runs from low frequency to high, left to right,
-//! always. On the lower sideband a rising audio frequency is a falling one on
-//! the air, so the audio has to be drawn mirrored for the picture to obey that
-//! rule. Without the mirror the grid labels descend across the display, which
-//! is not a convention anybody reads.
+//! Horizontal axis of the display: every conversion between a screen position and a frequency.
+//! Full span: what the transform represents, nought to Nyquist on a real input and minus Nyquist to plus Nyquist on a complex one. Read only by the two consumers that index data laid out over it: the bin selection of the trace and the texture range of the waterfall.
+//! View: the part of the full span currently drawn. Every other consumer reads the view, so magnification needs no change outside this type.
+//! Direction: the frequency on the air ascends left to right. On the lower sideband a rising audio frequency is a falling one on the air, so the audio is drawn mirrored.
 
 use crate::rig::{Mapping, Sideband};
 
@@ -38,37 +17,15 @@ pub struct Axis {
     mirrored: bool,
     /// Correspondence to the band, absent without a transceiver.
     mapping: Option<Mapping>,
-    /// Offset of the receiver from the reference the transceiver states.
-    ///
-    /// The mapping already carries that reference through its zero point: the
-    /// audio frequency at which a station on the dial is heard, which is nought
-    /// for a sideband mode and the sidetone pitch for a keyed one. This is what
-    /// the receiver added on top of it, and the two together name the point the
-    /// readout reports.
-    ///
-    /// Deliberately not the middle of the passband. That moves with either
-    /// filter edge, so a readout built on it drifts whenever the width changes
-    /// and stops agreeing with the transceiver.
+    /// Offset of the receiver from the reference the transceiver states, in hertz. The mapping carries that reference as its zero point: nought for a sideband mode, the sidetone pitch for a keyed one. The sum of the two is the point the readout reports.
+    /// Not the middle of the passband: that moves with either filter edge, so a readout built on it would change with the filter width.
     tuning_hz: f32,
 }
 
 impl Axis {
     /// Builds an axis.
-    ///
-    /// The view is stated as a magnification and a centre expressed as a
-    /// fraction of the full span. A fraction rather than a frequency, because
-    /// the full span changes with the sample rate and with the quadrature
-    /// setting, and a stored frequency would land somewhere arbitrary after
-    /// either; a fraction keeps the same relative window.
-    ///
-    /// Mirroring follows the sideband and nothing else. Every consumer goes
-    /// through this object, so the mirror is applied once and consistently: a
-    /// marker is placed with fraction_of_audio, a click is read with
-    /// audio_of_fraction, the trace reverses its column mapping and the
-    /// waterfall reverses its texture range. A decoder that works in audio is
-    /// therefore unaffected by the mirror, which is why it is not conditioned
-    /// on the operating mode: conditioning it there only produced a display
-    /// whose frequency axis ran downwards on the lower sideband.
+    /// View: a magnification and a centre given as a fraction of the full span. The full span changes with the sample rate and with the quadrature setting; a fraction keeps the same relative window across both.
+    /// Mirror: follows the sideband of the mapping and nothing else. Consumers apply it through this type: markers through fraction_of_audio, clicks through audio_of_fraction, the trace through its column order, the waterfall through its texture range. Decoders work in audio and are not affected.
     pub fn new(
         full_low_hz: f32,
         full_high_hz: f32,
@@ -98,10 +55,7 @@ impl Axis {
         }
     }
 
-    /// States how far the receiver moved from the transceiver reference.
-    ///
-    /// Nought in the skimmer, where nothing moves it: the transceiver is the
-    /// only thing tuning and the mapping already describes it.
+    /// States how far the receiver moved from the transceiver reference. Nought in the skimmer, where only the transceiver tunes.
     pub fn with_tuning(mut self, offset_hz: f32) -> Axis {
         self.tuning_hz = offset_hz;
         self
@@ -140,11 +94,7 @@ impl Axis {
         self.mapping.as_ref()
     }
 
-    /// Position of an audio frequency, nought at the left edge.
-    ///
-    /// Not clamped. A caller drawing a marker wants to know that it fell off
-    /// the display rather than to have it pinned to an edge, where it would
-    /// look like a signal sitting exactly there.
+    /// Position of an audio frequency, nought at the left edge. Not clamped: a frequency outside the view yields a value outside nought to one, and the caller skips it.
     pub fn fraction_of_audio(&self, hz: f32) -> f32 {
         let t = (hz - self.low_hz) / self.span_hz();
         if self.mirrored {
@@ -180,35 +130,19 @@ impl Axis {
         Some(if a < b { (a, b) } else { (b, a) })
     }
 
-    /// Audio frequency of the reference point.
-    ///
-    /// Where a signal has to sit for the readout to name its frequency. For a
-    /// sideband mode it is the suppressed carrier, for a keyed mode the tone,
-    /// for a double sideband mode the carrier.
-    ///
-    /// Distinct from the point the view is centred on. On audio from a
-    /// transceiver this is nought hertz, which is the extreme edge of the
-    /// display, so a view built on it would be pinned against that edge.
+    /// Audio frequency of the reference point: where a signal sits when the readout names its frequency. The suppressed carrier for a sideband mode, the tone for a keyed mode, the carrier for a double sideband mode.
+    /// Not the view centre: on audio from a transceiver this is nought hertz, the left edge of the display.
     pub fn reference_audio_hz(&self) -> f32 {
         self.mapping.as_ref().map(|m| m.zero_hz).unwrap_or(0.0) + self.tuning_hz
     }
 
-    /// Frequency at the reference point, which is what is being received.
-    ///
-    /// The number the readout shows and the number an operator logs. Taken from
-    /// the axis rather than from the transceiver directly, so a correction that
-    /// moves the grid moves the readout with it: two statements about the same
-    /// point that disagree are worse than either alone.
+    /// Frequency on the air at the reference point, which is the value the readout shows. Taken through the mapping, so a correction that moves the grid moves the readout by the same amount.
     pub fn reference_rf(&self) -> Option<i64> {
         let m = self.mapping.as_ref()?;
         Some(m.rf_of(m.zero_hz + self.tuning_hz))
     }
 
-    /// Bin range the view covers, given a spectrum laid out over the full span.
-    ///
-    /// Half open and never empty: a view narrower than one bin still has to
-    /// draw something, and an empty slice would leave the trace blank at the
-    /// magnification where it matters most.
+    /// Bin range the view covers, for a spectrum of count bins laid out over the full span. Half open and never empty: a view narrower than one bin yields that one bin.
     pub fn bin_range(&self, count: usize) -> (usize, usize) {
         if count == 0 {
             return (0, 0);
@@ -222,13 +156,7 @@ impl Axis {
         (lo, hi)
     }
 
-    /// Part of the full span in view, as fractions of it.
-    ///
-    /// Ascending and free of the mirror. Mirroring is a property of how the
-    /// picture is laid out on screen, not of which part of the record is
-    /// wanted, and a consumer that has to split the range at a wrap needs the
-    /// two facts apart: folding them together makes the split land in the
-    /// wrong place on a lower sideband display.
+    /// Part of the full span in view, as two ascending fractions of it. The mirror is not applied: a consumer that splits the range at a wrap needs the range and the direction as separate facts.
     pub fn view_fraction(&self) -> (f32, f32) {
         let span = self.full_span_hz().max(1e-6);
         (

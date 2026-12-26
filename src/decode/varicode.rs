@@ -1,49 +1,17 @@
 //! Variable length alphabet of PSK31.
-//!
-//! ## Why the codes need no length beside them
-//!
-//! Two properties settle every framing question the decoder would otherwise
-//! have to ask. No code contains two consecutive noughts, and every code begins
-//! and ends with a one. So a pair of noughts is a character boundary and cannot
-//! be anything else, and the boundary needs no counter, no length field and no
-//! resynchronization: a decoder that joins a transmission halfway through is in
-//! step by the end of the first character.
-//!
-//! The leading one has a second consequence that the lookup rests on. A code
-//! read as an integer determines its own length, because the position of the
-//! highest set bit is the length. So the accumulated bits are a unique key on
-//! their own and the table needs no length column: two codes of different
-//! lengths cannot collide, and two of the same length are different patterns by
-//! construction.
-//!
-//! ## Why the codes are written as text
-//!
-//! The table is transcribed from the published one and is audited against it,
-//! which is a reading of a hundred lines rather than a computation. Bit patterns
-//! would make that audit a conversion per line, and a conversion done by eye is
-//! where a transcription error hides.
-//!
-//! The frequency ordering is the whole design and is worth seeing: a space is one
-//! bit, the letter e is two, and the letters an operator sends least often reach
-//! ten. That is why the format carries as much text per second as it does at a
-//! bandwidth of thirty one hertz.
+//! The codes need no length beside them: Two properties settle every framing question the decoder would otherwise have to ask. No code contains two consecutive noughts, and every code begins and ends with a one. So a pair of noughts is a character boundary and cannot be anything else, and the boundary needs no counter, no length field and no resynchronization: a decoder that joins a transmission halfway through is in step by the end of the first character.
+//! The leading one has a second consequence that the lookup rests on. A code read as an integer determines its own length, because the position of the highest set bit is the length. So the accumulated bits are a unique key on their own and the table needs no length column: two codes of different lengths cannot collide, and two of the same length are different patterns by construction.
+//! The codes are written as text: The table is transcribed from the published one and is audited against it, which is a reading of a hundred lines rather than a computation. Bit patterns would make that audit a conversion per line, and a conversion done by eye is where a transcription error hides.
+//! The frequency ordering is the whole design and is worth seeing: a space is one bit, the letter e is two, and the letters an operator sends least often reach ten. That is why the format carries as much text per second as it does at a bandwidth of thirty one hertz.
 
 use std::collections::HashMap;
 
 /// Longest code in the table, in bits.
-///
-/// Read by the decoder as the point past which an accumulation is noise rather
-/// than a character. Ten plus the tentative nought that has not yet been
-/// resolved into a boundary.
+/// Read by the decoder as the point past which an accumulation is noise rather than a character. Ten plus the tentative nought that has not yet been resolved into a boundary.
 pub const MAX_BITS: u32 = 10;
 
 /// Every code, as text.
-///
-/// The printable range plus the three control codes that carry meaning on the
-/// air. The remaining control codes have codes of their own in the published
-/// table and are omitted deliberately: nothing sends them, and a decoder that
-/// accepted them would print a control character out of noise rather than
-/// counting the noise as a failure.
+/// The printable range plus the three control codes that carry meaning on the air. The remaining control codes have codes of their own in the published table and are omitted deliberately: nothing sends them, and a decoder that accepted them would print a control character out of noise rather than counting the noise as a failure.
 const TABLE: &[(&str, char)] = &[
     ("11101111", '\t'),
     ("11101", '\n'),
@@ -146,7 +114,6 @@ const TABLE: &[(&str, char)] = &[
 ];
 
 /// Reads a code as an integer.
-///
 /// The leading one makes the result a unique key, see the note above.
 fn packed(code: &str) -> u16 {
     let mut bits = 0u16;
@@ -171,11 +138,7 @@ impl Alphabet {
     }
 
     /// Resolves accumulated bits.
-    ///
-    /// Nothing for a pattern the table does not hold, which is what noise
-    /// produces: the framing accepts any run of bits between two boundaries, so
-    /// the table is the only thing that distinguishes a character from a
-    /// coincidence.
+    /// Nothing for a pattern the table does not hold, which is what noise produces: the framing accepts any run of bits between two boundaries, so the table is the only thing that distinguishes a character from a coincidence.
     pub fn decode(&self, bits: u16) -> Option<char> {
         self.map.get(&bits).copied()
     }
@@ -188,10 +151,7 @@ impl Default for Alphabet {
 }
 
 /// Code of a character, as text.
-///
-/// Present for the transmitter in the tests, which is what makes the decoder
-/// checkable without a signal: the round trip is the only way to exercise the
-/// whole chain on a desk.
+/// Present for the transmitter in the tests, which is what makes the decoder checkable without a signal: the round trip is the only way to exercise the whole chain on a desk.
 pub fn code_of(ch: char) -> Option<&'static str> {
     TABLE.iter().find(|&&(_, c)| c == ch).map(|&(code, _)| code)
 }
@@ -202,10 +162,7 @@ mod tests {
 
     #[test]
     fn no_code_holds_the_boundary_pattern() {
-        // The one property the framing rests on. A code containing two noughts
-        // would be split in the middle by the decoder and neither half would
-        // resolve, so this is a transcription check rather than a claim about
-        // the format.
+        // The one property the framing rests on. A code containing two noughts would be split in the middle by the decoder and neither half would resolve, so this is a transcription check rather than a claim about the format.
         for &(code, ch) in TABLE {
             assert!(!code.contains("00"), "{:?} holds a boundary", ch);
             assert!(code.starts_with('1'), "{:?} does not begin with one", ch);
@@ -216,9 +173,7 @@ mod tests {
 
     #[test]
     fn the_packed_form_is_a_unique_key() {
-        // What lets the table hold no length column. A collision would make one
-        // character decode as another, which is the failure that reads as a
-        // receiver problem rather than as a table problem.
+        // What lets the table hold no length column. A collision would make one character decode as another, which is the failure that reads as a receiver problem rather than as a table problem.
         let alphabet = Alphabet::new();
         assert_eq!(alphabet.map.len(), TABLE.len());
         for &(code, ch) in TABLE {

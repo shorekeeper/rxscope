@@ -1,7 +1,5 @@
 //! Sampled images and their descriptor sets.
-//!
-//! Every texture owns one descriptor set from a shared pool, so binding a
-//! texture is a single command and the draw list only has to carry an integer.
+//! Every texture owns one descriptor set from a shared pool, so binding a texture is a single command and the draw list only has to carry an integer.
 
 /// 
 use crate::core::{Error, Result};
@@ -25,15 +23,10 @@ pub struct Texture {
     pub bytes_per_pixel: u32,
     pub descriptor: VkDescriptorSet,
     /// True while the descriptor names the nearest sampler.
-    ///
-    /// Held so a request that changes nothing costs nothing: rewriting the
-    /// descriptor requires draining the device, which is not a per frame price.
+    /// Held so a request that changes nothing costs nothing: rewriting the descriptor requires draining the device, which is not a per frame price.
     pub nearest: bool,
     /// Layout the image holds after the last operation.
-    ///
-    /// A partial upload must declare it as the old layout, otherwise the
-    /// implementation is permitted to discard the contents outside the region
-    /// being rewritten.
+    /// A partial upload must declare it as the old layout, otherwise the implementation is permitted to discard the contents outside the region being rewritten.
     pub layout: VkImageLayout,
 }
 
@@ -52,10 +45,7 @@ impl TextureStore {
         layout: VkDescriptorSetLayout,
         capacity: u32,
     ) -> Result<TextureStore> {
-        // One set beyond the stated capacity, for the auxiliary binding the
-        // palette occupies. It is not a texture the application allocates, so
-        // counting it against the operator limit would make that limit mean two
-        // different things.
+        // One set beyond the stated capacity, for the auxiliary binding the palette occupies. It is not a texture the application allocates, so counting it against the operator limit would make that limit mean two different things.
         let sets = capacity + 1;
         let size = VkDescriptorPoolSize {
             type_: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -77,8 +67,7 @@ impl TextureStore {
             )
         })?;
 
-        // Linear for images and the waterfall, nearest for the glyph atlas so a
-        // hinted stem stays crisp at an integer scale.
+        // Linear for images and the waterfall, nearest for the glyph atlas so a hinted stem stays crisp at an integer scale.
         let sampler_linear = create_sampler(device, VK_FILTER_LINEAR)?;
         let sampler_nearest = create_sampler(device, VK_FILTER_NEAREST)?;
 
@@ -251,9 +240,7 @@ impl TextureStore {
             layout: VK_IMAGE_LAYOUT_UNDEFINED,
         });
 
-        // An empty upload still needs the transition, because sampling an image
-        // in the undefined layout is invalid even when the shader discards the
-        // result.
+        // An empty upload still needs the transition, because sampling an image in the undefined layout is invalid even when the shader discards the result.
         if data.is_empty() {
             self.transition_only(device, id)?;
         } else {
@@ -272,12 +259,7 @@ impl TextureStore {
     }
 
     /// Uploads a sub rectangle through a staging buffer and blocks until done.
-    ///
-    /// The pre copy barrier declares the current layout, so the contents outside
-    /// the region survive. It also carries the execution dependency against
-    /// earlier submissions: a barrier applies to all work previously submitted
-    /// to the same queue, which is what stops the copy from racing with an in
-    /// flight frame that samples this image.
+    /// The pre copy barrier declares the current layout, so the contents outside the region survive. It also carries the execution dependency against earlier submissions: a barrier applies to all work previously submitted to the same queue, which is what stops the copy from racing with an in flight frame that samples this image.
     #[allow(clippy::too_many_arguments)]
     pub fn update_region(
         &mut self,
@@ -318,9 +300,7 @@ impl TextureStore {
         staging.write(0, &data[..needed]);
         staging.flush(device)?;
 
-        // A fresh image has no contents to preserve and nothing reads it yet, so
-        // the source scope is empty; an established image was last read by the
-        // fragment shader.
+        // A fresh image has no contents to preserve and nothing reads it yet, so the source scope is empty; an established image was last read by the fragment shader.
         let (src_stage, src_access) = if old_layout == VK_IMAGE_LAYOUT_UNDEFINED {
             (VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0)
         } else {
@@ -360,8 +340,7 @@ impl TextureStore {
                 &to_dst,
             );
 
-            // A zero row length and image height mean the payload is tightly
-            // packed for the region rather than for the full texture width.
+            // A zero row length and image height mean the payload is tightly packed for the region rather than for the full texture width.
             let region = VkBufferImageCopy {
                 bufferOffset: 0,
                 bufferRowLength: 0,
@@ -467,11 +446,7 @@ impl TextureStore {
     }
 
     /// Allocates the auxiliary set and points it at an existing texture.
-    ///
-    /// A set of its own rather than a second binding in every per texture set:
-    /// the palette is the same for every draw command, so a per texture binding
-    /// would write the same descriptor into the set of every glyph atlas and
-    /// would have to be rewritten whenever the palette moved.
+    /// A set of its own rather than a second binding in every per texture set: the palette is the same for every draw command, so a per texture binding would write the same descriptor into the set of every glyph atlas and would have to be rewritten whenever the palette moved.
     pub fn create_aux_set(
         &mut self,
         device: &Device,
@@ -524,13 +499,8 @@ impl TextureStore {
     }
 
     /// Points an existing descriptor at the other sampler.
-    ///
-    /// Returns false when the descriptor already names it, so the caller can
-    /// skip the device drain the rewrite needs.
-    ///
-    /// Safety of the rewrite is the caller's: a descriptor set referenced by a
-    /// submission still in flight must not be updated, so the device has to be
-    /// idle before this is called.
+    /// Returns false when the descriptor already names it, so the caller can skip the device drain the rewrite needs.
+    /// Safety of the rewrite is the caller's: a descriptor set referenced by a submission still in flight must not be updated, so the device has to be idle before this is called.
     pub fn set_filter(&mut self, device: &Device, id: TextureId, nearest: bool) -> bool {
         let (view, descriptor) = match self.textures.get(id.0 as usize) {
             Some(t) if t.nearest != nearest => (t.view, t.descriptor),
@@ -568,11 +538,7 @@ impl TextureStore {
     }
 
     /// Records that a region reached the sampled layout.
-    ///
-    /// Called after the frame command buffer has been recorded, because the
-    /// deferred path performs the transition itself and the store would
-    /// otherwise keep declaring the old layout as the source scope of the next
-    /// upload.
+    /// Called after the frame command buffer has been recorded, because the deferred path performs the transition itself and the store would otherwise keep declaring the old layout as the source scope of the next upload.
     pub fn note_uploaded(&mut self, id: TextureId) {
         if let Some(tex) = self.textures.get_mut(id.0 as usize) {
             tex.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -598,8 +564,7 @@ impl TextureStore {
 }
 
 fn create_sampler(device: &Device, filter: VkFilter) -> Result<VkSampler> {
-    // Clamped on every axis: the atlas packs unrelated glyphs next to each
-    // other, and repeating would sample a neighbour into the edge of a glyph.
+    // Clamped on every axis: the atlas packs unrelated glyphs next to each other, and repeating would sample a neighbour into the edge of a glyph.
     let info = VkSamplerCreateInfo {
         magFilter: filter,
         minFilter: filter,

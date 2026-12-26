@@ -1,9 +1,5 @@
 //! Raw Win32 declarations used by RXScope.
-//!
-//! Only what the project needs is declared. Names, types and layouts follow
-//! the SDK so the structures can be compared against MSDN directly.
-//! Functions that do not exist on older Windows builds are resolved at
-//! runtime through GetProcAddress instead of being linked statically.
+//! Only what the project needs is declared. Names, types and layouts follow the SDK so the structures can be compared against MSDN directly. Functions that do not exist on older Windows builds are resolved at runtime through GetProcAddress instead of being linked statically.
 
 #![allow(non_snake_case, non_camel_case_types, dead_code)]
 
@@ -129,10 +125,7 @@ pub struct TRACKMOUSEEVENT {
 }
 
 /// Frame calculation parameters.
-///
-/// Only the first rectangle matters: on entry it holds the proposed window
-/// rectangle, on exit the client rectangle. Returning it unchanged is what
-/// makes the client area cover the whole window.
+/// Only the first rectangle matters: on entry it holds the proposed window rectangle, on exit the client rectangle. Returning it unchanged is what makes the client area cover the whole window.
 #[repr(C)]
 pub struct NCCALCSIZE_PARAMS {
     pub rgrc: [RECT; 3],
@@ -240,10 +233,7 @@ pub const HTBOTTOMLEFT: isize = 16;
 pub const HTBOTTOMRIGHT: isize = 17;
 
 /// Width of the resize grab band, in logical units.
-///
-/// Wider than the visible border because the border is not the target: a
-/// pointer aimed at the edge of a frameless window lands a pixel or two inside
-/// it, and a band narrower than that cannot be hit at all.
+/// Wider than the visible border because the border is not the target: a pointer aimed at the edge of a frameless window lands a pixel or two inside it, and a band narrower than that cannot be hit at all.
 pub const RESIZE_GRAB: f32 = 6.0;
 
 pub const TME_LEAVE: DWORD = 0x0000_0002;
@@ -269,28 +259,20 @@ pub const IDC_HAND: LPCWSTR = 32649 as LPCWSTR;
 pub const IDI_APPLICATION: LPCWSTR = 32512 as LPCWSTR;
 
 /// Clipboard format for a null terminated wide string.
-///
-/// The only format written. The narrow one is a lossy copy of it and the
-/// system synthesizes it on demand for a consumer that asks, so writing both
-/// would be writing the same text twice.
+/// The only format written. The narrow one is a lossy copy of it and the system synthesizes it on demand for a consumer that asks, so writing both would be writing the same text twice.
 pub const CF_UNICODETEXT: UINT = 13;
 
-/// The clipboard takes ownership of the block and may relocate it, which is
-/// what a moveable allocation permits and a fixed one does not.
+/// The clipboard takes ownership of the block and may relocate it, which is what a moveable allocation permits and a fixed one does not.
 pub const GMEM_MOVEABLE: UINT = 0x0002;
 
 /// Identifier of the icon group build.rs writes into the executable.
-///
-/// An integer resource is passed where a string is expected, which is what the
-/// resource macro in the platform headers does: the low word is the identifier
-/// and the high word being nought is what marks it as one.
+/// An integer resource is passed where a string is expected, which is what the resource macro in the platform headers does: the low word is the identifier and the high word being nought is what marks it as one.
 pub const ICON_RESOURCE_ID: LPCWSTR = 1 as LPCWSTR;
 
 pub const IMAGE_ICON: UINT = 1;
 pub const LR_DEFAULTCOLOR: UINT = 0x0000_0000;
 
-// Icon metrics. The large one is what Alt-Tab shows, the small one what the
-// taskbar and the window menu use.
+// Icon metrics. The large one is what Alt-Tab shows, the small one what the taskbar and the window menu use.
 pub const SM_CXICON: i32 = 11;
 pub const SM_CYICON: i32 = 12;
 pub const SM_CXSMICON: i32 = 49;
@@ -354,6 +336,7 @@ extern "system" {
     pub fn GlobalFree(hMem: HANDLE) -> HANDLE;
     pub fn GlobalLock(hMem: HANDLE) -> *mut c_void;
     pub fn GlobalUnlock(hMem: HANDLE) -> BOOL;
+    pub fn GlobalSize(hMem: HANDLE) -> usize;
 }
 
 #[link(name = "user32")]
@@ -443,6 +426,7 @@ extern "system" {
     pub fn CloseClipboard() -> BOOL;
     pub fn EmptyClipboard() -> BOOL;
     pub fn SetClipboardData(uFormat: UINT, hMem: HANDLE) -> HANDLE;
+    pub fn GetClipboardData(uFormat: UINT) -> HANDLE;
 }
 
 #[link(name = "winmm")]
@@ -461,9 +445,7 @@ pub unsafe fn proc_address(module: &str, name: &[u8]) -> *const c_void {
     GetProcAddress(h, name.as_ptr() as *const i8)
 }
 
-/// SetProcessDpiAwarenessContext exists since Windows 10 1607. Falls back to
-/// the legacy system wide call, otherwise the swapchain would be scaled by
-/// the compositor and the waterfall would look blurred.
+/// SetProcessDpiAwarenessContext exists since Windows 10 1607. Falls back to the legacy system wide call, otherwise the swapchain would be scaled by the compositor and the waterfall would look blurred.
 pub fn enable_per_monitor_dpi() {
     unsafe {
         type Fn1 = unsafe extern "system" fn(isize) -> BOOL;
@@ -520,7 +502,5 @@ pub const WAIT_OBJECT_0: DWORD = 0;
 pub const WAIT_TIMEOUT: DWORD = 0x0000_0102;
 pub const INFINITE: DWORD = 0xFFFF_FFFF;
 
-/// Capture threads run above normal so a busy interface cannot starve them.
-/// Time critical is deliberately avoided: a stuck capture loop at that
-/// priority can lock out the whole session.
+/// Capture threads run above normal so a busy interface cannot starve them. Time critical is deliberately avoided: a stuck capture loop at that priority can lock out the whole session.
 pub const THREAD_PRIORITY_HIGHEST: i32 = 2;

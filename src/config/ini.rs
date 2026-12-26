@@ -1,14 +1,10 @@
 //! INI document model.
-//!
 //! Format rules:
 //!   - section headers in square brackets;
 //!   - key = value, value is trimmed and unquoted if wrapped in quotes;
-//!   - comments start with ; or #, kept in the model so a rewrite preserves
-//!     the documentation lines that ship with the default file;
+//!   - comments start with ; or #, kept in the model so a rewrite preserves the documentation lines that ship with the default file;
 //!   - unknown sections and keys are preserved on save.
-//!
-//! Parsing never fails: malformed lines are reported to the log and skipped,
-//! because a broken config must not prevent the receiver from starting.
+//! Parsing never fails: malformed lines are reported to the log and skipped, because a broken config must not prevent the receiver from starting.
 
 use std::path::Path;
 
@@ -168,8 +164,7 @@ impl Ini {
         self.sections.iter().any(|s| s.name.eq_ignore_ascii_case(section))
     }
 
-    // Typed readers. Every one falls back to the default and logs the reason
-    // so a typo in the file is visible instead of silently ignored.
+    // Typed readers. Every one falls back to the default and logs the reason so a typo in the file is visible instead of silently ignored.
 
     pub fn get_string(&self, section: &str, key: &str, default: &str) -> String {
         self.find(section, key).map(|s| s.to_string()).unwrap_or_else(|| default.to_string())
@@ -218,8 +213,7 @@ impl Ini {
         }
     }
 
-    /// Clamped numeric read for values where an out of range entry would
-    /// break DSP invariants, for example an FFT size of zero.
+    /// Clamped numeric read for values where an out of range entry would break DSP invariants, for example an FFT size of zero.
     pub fn get_u32_clamped(&self, section: &str, key: &str, default: u32, lo: u32, hi: u32) -> u32 {
         let v = self.get_u32(section, key, default);
         if v < lo || v > hi {
@@ -318,10 +312,7 @@ impl Ini {
     }
     
     /// Every stated pair, in file order.
-    ///
-    /// Present so two documents can be compared: a configuration and the one the
-    /// build would have written are the same set of keys, so a difference between
-    /// them is a difference in a value and nothing else.
+    /// Present so two documents can be compared: a configuration and the one the build would have written are the same set of keys, so a difference between them is a difference in a value and nothing else.
     pub fn pairs<'a>(&'a self) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> + 'a {
         self.sections.iter().flat_map(|section| {
             let name = section.name.as_str();
@@ -333,18 +324,13 @@ impl Ini {
     }
 
     /// Value as it stands in the document, without conversion.
-    ///
-    /// The typed readers apply a default and clamp, which is what a subsystem
-    /// wants and what a comparison must not have: a clamped value would read as
-    /// equal to the default it was clamped towards.
+    /// The typed readers apply a default and clamp, which is what a subsystem wants and what a comparison must not have: a clamped value would read as equal to the default it was clamped towards.
     pub fn raw(&self, section: &str, key: &str) -> Option<&str> {
         self.find(section, key)
     }
 
     /// Sections in file order, for a caller that iterates rather than looks up.
-    ///
-    /// Exposed because a station list is keyed by whatever the operator chose,
-    /// so there is no fixed set of names to ask for.
+    /// Exposed because a station list is keyed by whatever the operator chose, so there is no fixed set of names to ask for.
     pub fn section_names(&self) -> impl Iterator<Item = &str> {
         self.sections
             .iter()

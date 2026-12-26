@@ -1,35 +1,9 @@
 //! Lossless codec.
-//!
-//! ## Why a codec of its own
-//!
-//! Archiving a reception means keeping every sample: the reason to return to a
-//! recording is almost always to decode something that was too weak the first
-//! time, and a lossy codec spends its error budget on exactly those samples.
-//! The alternative is an established lossless container, and the two candidates
-//! both cost more than they are worth here: one needs a metadata model and a
-//! subframe search this application has no use for, the other is a decade of
-//! accumulated framing rules. What is left after removing both is a fixed
-//! predictor and an entropy coder, which is the part that does the compressing.
-//!
-//! ## Method
-//!
-//! Per block of frames and per channel: choose one of five fixed polynomial
-//! predictors, subtract it, and Rice code the residual.
-//!
-//! The predictors are the successive differences of the sample sequence. Order
-//! nought is the sample itself, order one the first difference, and so on. On
-//! noise the low orders win because differencing amplifies noise; on a steady
-//! tone the high orders win because a smooth sequence differences towards
-//! nought. Trying all five and taking the smallest costs five passes over the
-//! block and removes the need to model the signal at all.
-//!
-//! Rice coding is a unary quotient and a fixed length remainder. It is optimal
-//! for a two sided geometric distribution, which is what a prediction residual
-//! is, and it needs no table: one parameter per block per channel.
-//!
-//! The result on receiver audio is roughly half the size of the integer
-//! original. That is what lossless compression of noise is worth; a claim of
-//! more would mean the input was not noise.
+//! A codec of its own: Archiving a reception means keeping every sample: the reason to return to a recording is almost always to decode something that was too weak the first time, and a lossy codec spends its error budget on exactly those samples. The alternative is an established lossless container, and the two candidates both cost more than they are worth here: one needs a metadata model and a subframe search this application has no use for, the other is a decade of accumulated framing rules. What is left after removing both is a fixed predictor and an entropy coder, which is the part that does the compressing.
+//! Method: Per block of frames and per channel: choose one of five fixed polynomial predictors, subtract it, and Rice code the residual.
+//! The predictors are the successive differences of the sample sequence. Order nought is the sample itself, order one the first difference, and so on. On noise the low orders win because differencing amplifies noise; on a steady tone the high orders win because a smooth sequence differences towards nought. Trying all five and taking the smallest costs five passes over the block and removes the need to model the signal at all.
+//! Rice coding is a unary quotient and a fixed length remainder. It is optimal for a two sided geometric distribution, which is what a prediction residual is, and it needs no table: one parameter per block per channel.
+//! The result on receiver audio is roughly half the size of the integer original. That is what lossless compression of noise is worth; a claim of more would mean the input was not noise.
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
@@ -41,20 +15,14 @@ pub const MAGIC: [u8; 4] = *b"RXL1";
 pub const VERSION: u16 = 1;
 
 /// Frames in one block.
-///
-/// Long enough that one predictor and one Rice parameter describe the block
-/// well, short enough that a change in the signal is followed within a fraction
-/// of a second. Four thousand at the decoder rate is a third of a second.
+/// Long enough that one predictor and one Rice parameter describe the block well, short enough that a change in the signal is followed within a fraction of a second. Four thousand at the decoder rate is a third of a second.
 const BLOCK: usize = 4096;
 
 /// Highest predictor order tried.
 const MAX_ORDER: usize = 4;
 
 /// Quotient beyond which a residual is escaped.
-///
-/// Without a bound one pathological sample would emit tens of thousands of bits
-/// of unary. The escape costs forty bits on a residual that would otherwise
-/// cost more, and it bounds the worst case block to a fixed size.
+/// Without a bound one pathological sample would emit tens of thousands of bits of unary. The escape costs forty bits on a residual that would otherwise cost more, and it bounds the worst case block to a fixed size.
 const ESCAPE: u32 = 40;
 
 // ------------------------------------------------------------------ bits
@@ -85,9 +53,7 @@ impl BitWriter {
         }
     }
 
-    /// Writes a run of zeros followed by a one, which is the unary part of a
-    /// Rice code. Written in chunks so a long run does not overflow the
-    /// accumulator.
+    /// Writes a run of zeros followed by a one, which is the unary part of a Rice code. Written in chunks so a long run does not overflow the accumulator.
     #[inline]
     fn unary(&mut self, zeros: u32) {
         let mut left = zeros;
@@ -136,9 +102,7 @@ impl<'a> BitReader<'a> {
         }
         self.fill();
         if self.bits < count {
-            // Past the end. Zeros are returned rather than an error because the
-            // caller already knows how many samples the block holds, so a
-            // truncated block is caught by the frame count rather than here.
+            // Past the end. Zeros are returned rather than an error because the caller already knows how many samples the block holds, so a truncated block is caught by the frame count rather than here.
             let have = self.bits;
             let value = (self.acc << (count - have)) as u32;
             self.bits = 0;
@@ -161,8 +125,7 @@ impl<'a> BitReader<'a> {
             }
             zeros += 1;
             if zeros > ESCAPE + 1 {
-                // A run longer than the escape cannot occur in a well formed
-                // stream, so this is a corrupt file rather than a long value.
+                // A run longer than the escape cannot occur in a well formed stream, so this is a corrupt file rather than a long value.
                 return zeros;
             }
         }
@@ -170,7 +133,6 @@ impl<'a> BitReader<'a> {
 }
 
 /// Maps a signed residual to an unsigned one without losing the sign.
-///
 /// Interleaving rather than an offset, so a small negative residual stays small.
 #[inline]
 fn zigzag(v: i32) -> u32 {
@@ -183,9 +145,7 @@ fn unzigzag(u: u32) -> i32 {
 }
 
 /// Applies one of the fixed predictors in place, leaving the residual.
-///
-/// The first `order` samples cannot be predicted and are left as they are,
-/// which is why the decoder reconstructs from the same index.
+/// The first `order` samples cannot be predicted and are left as they are, which is why the decoder reconstructs from the same index.
 fn difference(order: usize, samples: &mut [i32]) {
     for _ in 0..order {
         for i in (1..samples.len()).rev() {
@@ -218,11 +178,7 @@ fn cost(residuals: &[i32], k: u32) -> u64 {
 }
 
 /// Parameter that costs the fewest bits.
-///
-/// Searched exhaustively over the useful range rather than estimated from the
-/// mean. Twenty five passes over four thousand values is a hundred thousand
-/// operations per block, which on an export is nothing, and it removes the one
-/// place an estimate could be wrong on an unusual block.
+/// Searched exhaustively over the useful range rather than estimated from the mean. Twenty five passes over four thousand values is a hundred thousand operations per block, which on an export is nothing, and it removes the one place an estimate could be wrong on an unusual block.
 fn best_k(residuals: &[i32]) -> (u32, u64) {
     let mut best = (0u32, u64::MAX);
     for k in 0..=24u32 {
@@ -263,8 +219,7 @@ impl Writer {
         header.extend_from_slice(&(channels as u16).to_le_bytes());
         header.extend_from_slice(&rate.to_le_bytes());
         header.extend_from_slice(&(BLOCK as u32).to_le_bytes());
-        // Frame count, patched on close. A reader that finds nought decodes
-        // until the blocks run out, so a truncated file still plays.
+        // Frame count, patched on close. A reader that finds nought decodes until the blocks run out, so a truncated file still plays.
         header.extend_from_slice(&0u64.to_le_bytes());
         file.write_all(&header)?;
 
@@ -301,9 +256,7 @@ impl Writer {
             }
         }
 
-        // Block header: the frame count, then one predictor and one parameter
-        // per channel. The count is per block rather than implied so the last
-        // block does not need padding.
+        // Block header: the frame count, then one predictor and one parameter per channel. The count is per block rather than implied so the last block does not need padding.
         let mut head = Vec::with_capacity(8);
         head.extend_from_slice(&(n as u32).to_le_bytes());
 
@@ -318,9 +271,7 @@ impl Writer {
                 self.scratch.clear();
                 self.scratch.extend_from_slice(&self.lanes[c]);
                 difference(order, &mut self.scratch);
-                // The first samples are the seed the decoder integrates from,
-                // and they are stored raw at the head of the residual run, so
-                // they take part in the parameter search like everything else.
+                // The first samples are the seed the decoder integrates from, and they are stored raw at the head of the residual run, so they take part in the parameter search like everything else.
                 let (k, bits) = best_k(&self.scratch);
                 if bits < chosen_bits {
                     chosen_bits = bits;
@@ -349,8 +300,7 @@ impl Writer {
             bodies.push(bits.finish());
         }
 
-        // Lengths follow the parameters, so a decoder can find the second
-        // channel without decoding the first.
+        // Lengths follow the parameters, so a decoder can find the second channel without decoding the first.
         for body in &bodies {
             head.extend_from_slice(&(body.len() as u32).to_le_bytes());
         }
@@ -382,11 +332,7 @@ impl Writer {
 // ---------------------------------------------------------------- reader
 
 /// Decodes a whole file into memory.
-///
-/// The whole file rather than a stream, because the one consumer is a
-/// verification pass: an export that cannot be read back is a corrupt archive,
-/// and the only way to know is to read it back. A recording is replayed from
-/// the segment format, which is seekable and needs no decoding at all.
+/// The whole file rather than a stream, because the one consumer is a verification pass: an export that cannot be read back is a corrupt archive, and the only way to know is to read it back. A recording is replayed from the segment format, which is seekable and needs no decoding at all.
 pub fn decode(path: &Path) -> Result<(u32, usize, Vec<[f32; 2]>)> {
     let mut raw = Vec::new();
     File::open(path)?.read_to_end(&mut raw)?;

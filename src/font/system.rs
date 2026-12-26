@@ -1,9 +1,5 @@
 //! Font file discovery.
-//!
-//! Search order: the path from the configuration, then a fonts directory next
-//! to the executable so a portable install can ship its own faces, then the
-//! system Fonts directory. Candidate file names are plain TrueType faces;
-//! collections and CFF based faces are rejected by the parser.
+//! Search order: the path from the configuration, then a fonts directory next to the executable so a portable install can ship its own faces, then the system Fonts directory. Candidate file names are plain TrueType faces; collections and CFF based faces are rejected by the parser.
 
 use std::path::PathBuf;
 

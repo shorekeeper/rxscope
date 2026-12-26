@@ -1,10 +1,5 @@
 //! Single producer single consumer ring buffer.
-//!
-//! Used by the capture thread to hand samples to the DSP thread without a
-//! lock. Capacity is rounded up to a power of two so the index wrap is a mask.
-//! On overflow the writer drops the incoming block and increments a counter;
-//! for a receiver this is the correct behaviour, the UI reports the overrun
-//! instead of stalling the audio callback.
+//! Used by the capture thread to hand samples to the DSP thread without a lock. Capacity is rounded up to a power of two so the index wrap is a mask. On overflow the writer drops the incoming block and increments a counter; for a receiver this is the correct behaviour, the UI reports the overrun instead of stalling the audio callback.
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,9 +13,7 @@ pub struct RingBuffer<T: Copy> {
     overruns: AtomicUsize,
 }
 
-// Safety: exactly one Producer and one Consumer exist per buffer, each owning
-// its own index. Data slots touched by the two sides never overlap because
-// they are bounded by the opposite index loaded with Acquire ordering.
+// Safety: exactly one Producer and one Consumer exist per buffer, each owning its own index. Data slots touched by the two sides never overlap because they are bounded by the opposite index loaded with Acquire ordering.
 unsafe impl<T: Copy + Send> Send for RingBuffer<T> {}
 unsafe impl<T: Copy + Send> Sync for RingBuffer<T> {}
 
@@ -58,8 +51,7 @@ impl<T: Copy> RingBuffer<T> {
 }
 
 impl<T: Copy> Producer<T> {
-    /// Writes the whole slice or nothing. Returns false when the buffer is
-    /// full; the overrun counter is bumped in that case.
+    /// Writes the whole slice or nothing. Returns false when the buffer is full; the overrun counter is bumped in that case.
     pub fn write(&self, src: &[T]) -> bool {
         let r = self.inner.read.load(Ordering::Acquire);
         let w = self.inner.write.load(Ordering::Relaxed);

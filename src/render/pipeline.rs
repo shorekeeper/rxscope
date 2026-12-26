@@ -1,13 +1,6 @@
 //! Graphics pipeline for all two dimensional interface geometry.
-//!
-//! One pipeline covers solid fills, glyphs, images and the waterfall; the
-//! fragment shader branches on a per vertex mode. The viewport and the scissor
-//! are dynamic so a resize does not force a rebuild.
-//!
-//! Two descriptor sets rather than one. The first is bound per draw command and
-//! carries whichever texture the command names. The second is bound once per
-//! frame and carries the waterfall palette, which is the same for every command
-//! and would otherwise have to be written into the set of every glyph atlas.
+//! One pipeline covers solid fills, glyphs, images and the waterfall; the fragment shader branches on a per vertex mode. The viewport and the scissor are dynamic so a resize does not force a rebuild.
+//! Two descriptor sets rather than one. The first is bound per draw command and carries whichever texture the command names. The second is bound once per frame and carries the waterfall palette, which is the same for every command and would otherwise have to be written into the set of every glyph atlas.
 
 use std::ffi::c_char;
 
@@ -18,10 +11,7 @@ use crate::render::shaders;
 use crate::render::vk::*;
 
 /// Size of the push constant block, in bytes.
-///
-/// Six floats: the viewport and the four values the waterfall mapping needs.
-/// Well inside the hundred and twenty eight bytes the specification guarantees,
-/// so no limit has to be consulted.
+/// Six floats: the viewport and the four values the waterfall mapping needs. Well inside the hundred and twenty eight bytes the specification guarantees, so no limit has to be consulted.
 pub const PUSH_BYTES: u32 = 24;
 
 pub struct UiPipeline {
@@ -38,8 +28,7 @@ impl UiPipeline {
         let vert = create_module(device, shaders::UI_VERT)?;
         let frag = create_module(device, shaders::UI_FRAG)?;
 
-        // The modules are released on every exit path, including the failing
-        // ones, so the body is a separate call rather than a chain of guards.
+        // The modules are released on every exit path, including the failing ones, so the body is a separate call rather than a chain of guards.
         let result = Self::build(device, render_pass, vert, frag);
 
         unsafe {
@@ -55,8 +44,7 @@ impl UiPipeline {
         vert: VkShaderModule,
         frag: VkShaderModule,
     ) -> Result<UiPipeline> {
-        // Both sets hold one combined image sampler, so one description serves
-        // for both layouts.
+        // Both sets hold one combined image sampler, so one description serves for both layouts.
         let binding = VkDescriptorSetLayoutBinding {
             binding: 0,
             descriptorType: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -90,10 +78,7 @@ impl UiPipeline {
             )
         })?;
 
-        // The range covers both stages because the fragment shader reads the
-        // waterfall mapping out of the same block the vertex shader reads the
-        // viewport from, and a block declared in a stage the range excludes is
-        // rejected outright.
+        // The range covers both stages because the fragment shader reads the waterfall mapping out of the same block the vertex shader reads the viewport from, and a block declared in a stage the range excludes is rejected outright.
         let push_range = VkPushConstantRange {
             stageFlags: VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
             offset: 0,
@@ -180,8 +165,7 @@ impl UiPipeline {
             ..Default::default()
         };
 
-        // The counts are required even though the values arrive through dynamic
-        // state, because they declare how many of each the pipeline expects.
+        // The counts are required even though the values arrive through dynamic state, because they declare how many of each the pipeline expects.
         let viewport_state = VkPipelineViewportStateCreateInfo {
             viewportCount: 1,
             scissorCount: 1,
@@ -201,8 +185,7 @@ impl UiPipeline {
             ..Default::default()
         };
 
-        // Straight alpha blending. The destination alpha is kept meaningful so a
-        // future offscreen target composites correctly.
+        // Straight alpha blending. The destination alpha is kept meaningful so a future offscreen target composites correctly.
         let blend_attachment = VkPipelineColorBlendAttachmentState {
             blendEnable: VK_TRUE,
             srcColorBlendFactor: VK_BLEND_FACTOR_SRC_ALPHA,

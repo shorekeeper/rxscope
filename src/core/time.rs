@@ -1,8 +1,5 @@
 //! Monotonic timing on top of QueryPerformanceCounter.
-//!
-//! std::time::Instant would work, but the whole platform layer is FFI based
-//! and the DSP code needs raw ticks for sample clock drift estimation, so the
-//! counter is exposed directly.
+//! std::time::Instant would work, but the whole platform layer is FFI based and the DSP code needs raw ticks for sample clock drift estimation, so the counter is exposed directly.
 
 use std::sync::OnceLock;
 

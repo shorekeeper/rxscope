@@ -1,15 +1,6 @@
 //! Receiver chain.
-//!
-//! Built only in the receiver mode. Not switched off in the other one, not
-//! built: the keying detectors derive their threshold from the envelope and
-//! measure element durations against it, so a filter that rounds the edges, a
-//! noise reduction that removes the unpredictable part of a keying transition,
-//! or a gain loop with time constants overlapping the keying each destroy the
-//! measurement. A chain that exists and is bypassed invites a future edit to
-//! route through it; one that was never constructed does not.
-//!
-//! ## Order, and where it departs from the obvious one
-//!
+//! Built only in the receiver mode; in the skimmer mode it is not constructed. The keying detectors derive their threshold from the envelope and measure element durations against it, and a filter that rounds the edges, a noise reduction, or a gain loop each alter that measurement.
+//! Order:
 //! ```text
 //!   complex input, imbalance corrected
 //!   wide blanker            impulse is still an impulse
@@ -21,28 +12,10 @@
 //!   gain control            with hang
 //!   squelch                 measured before the gain
 //! ```
-//!
-//! Two stages sit later than a first sketch would put them.
-//!
-//! Noise reduction is after the detector rather than before it. An adaptive
-//! predictor separates a signal from noise by predictability, and on a complex
-//! baseband the most predictable component is the carrier itself, which for
-//! amplitude modulation is exactly what the detector still needs. On a frequency
-//! modulated signal the argument is stronger: noise there is not additive at the
-//! output, so removing it before the discriminator removes the wrong thing.
-//!
-//! The squelch measures before the gain control and gates after it. Measuring
-//! after would be measuring the target level, which every signal reaches by
-//! construction and which therefore carries no information about whether there
-//! is a signal at all.
-//!
-//! ## Cost
-//!
-//! The two convolutions dominate. A narrow filter plans a few hundred taps and
-//! is evaluated on a complex signal, so roughly a thousand operations per input
-//! sample; the predictor adds a hundred and twenty. At the decoder rate that is
-//! around fourteen million operations a second, which is a low single digit
-//! percentage of one core and two orders of magnitude below the frame budget.
+//! Two stages are placed late:
+//! Noise reduction: after the detector. On a complex baseband the most predictable component is the carrier, which an amplitude detector still needs; on a frequency modulated signal noise is not additive at the output, so it cannot be removed ahead of the discriminator.
+//! Squelch: measures ahead of the gain control and gates after it. After the gain control every signal sits at the target level.
+//! Cost: the two convolutions dominate. A narrow filter has a few hundred taps on a complex signal, roughly a thousand operations per input sample; the predictor adds a hundred and twenty. At the decoder rate that is about fourteen million operations a second.
 
 pub mod agc;
 pub mod detector;
@@ -61,15 +34,11 @@ use nb::Blanker;
 use nr::{Notch, NoiseReduction};
 
 /// Window of the blanker ahead of the filter, in milliseconds.
-///
-/// Under a millisecond, because that is the duration of the event itself: an
-/// impulse that has not been filtered yet occupies a handful of samples.
+/// Under a millisecond, because that is the duration of the event itself: an impulse that has not been filtered yet occupies a handful of samples.
 const WIDE_WINDOW_MS: f32 = 0.5;
 
 /// Window of the blanker after it.
-///
-/// Longer by an order of magnitude, because what the filter produced from that
-/// impulse is its own impulse response and lasts as long as the filter does.
+/// Longer by an order of magnitude, because what the filter produced from that impulse is its own impulse response and lasts as long as the filter does.
 const NARROW_WINDOW_MS: f32 = 4.0;
 
 /// What the chain reports about itself.
@@ -86,9 +55,7 @@ pub struct ReceiverStatus {
     /// Impulses each blanker acted on.
     pub wide_events: u64,
     pub narrow_events: u64,
-    /// Total delay through the chain, in samples. A readout rather than a
-    /// setting: it follows from the filter and it is what an operator hears as
-    /// the lag between a keying edge and the display.
+    /// Total delay through the chain, in samples. Follows from the filter length.
     pub delay_samples: usize,
 }
 
@@ -134,32 +101,17 @@ impl ReceiverChain {
     }
 
     /// Pushes every setting the chain reads.
-    ///
-    /// Takes the section rather than the whole configuration tree, because the
-    /// chain runs on the monitor thread and the tree is owned by the interface
-    /// one. Cheap enough to call per block: each stage decides for itself
-    /// whether a value moved far enough to be worth acting on, which is what
-    /// keeps a slider being dragged from replanning a five hundred tap filter
-    /// on every frame.
+    /// Takes the section only: the chain runs on the monitor thread and the tree belongs to the interface thread. Callable per block: each stage ignores a change too small to act on, so a dragged slider does not replan the filter every frame.
     pub fn sync_settings(&mut self, rx: &ReceiverSettings) {
         self.front
             .configure(rx.iq_input, rx.iq_swap, rx.iq_gain_db, rx.iq_phase_deg);
         self.wide.configure(rx.nb_wide, rx.nb_wide_threshold);
-        // The tuning point applies to a complex input and to nothing else. A
-        // real input is audio a transceiver already demodulated, so the chain
-        // must be transparent in frequency: with the point at nought the filter
-        // mixer and the detector offset are the same number, they cancel, and a
-        // tone at f leaves at f without a branch anywhere.
+        // The tuning point applies to a complex input and to nothing else. A real input is audio a transceiver already demodulated, so the chain must be transparent in frequency: with the point at nought the filter mixer and the detector offset are the same number, they cancel, and a tone at f leaves at f without a branch anywhere.
         let tune = if rx.iq_input { rx.tune_hz } else { 0.0 };
         self.filter.set_band(tune, rx.filter_low_hz, rx.filter_high_hz);
 
-        // The detector is given the distance from the tuning point to the
-        // middle of the passband, never the whole mixer frequency. That is what
-        // leaves the audio referenced to the tuning point on a complex input,
-        // and it is why a passband shift is silent while a retune is not.
-        //
-        // Keying on a complex input adds the beat oscillator, without which a
-        // signal on the tuning point emerges at nought hertz.
+        // The detector is given the distance from the tuning point to the middle of the passband, never the whole mixer frequency. That is what leaves the audio referenced to the tuning point on a complex input, and it is why a passband shift is silent while a retune is not.
+        // Keying on a complex input adds the beat oscillator, without which a signal on the tuning point emerges at nought hertz.
         let bfo = rx.detector_offset_hz(rx.iq_input);
         self.detector
             .configure(rx.detector, self.filter.rel_centre_hz() + bfo);
@@ -189,10 +141,7 @@ impl ReceiverChain {
     }
 
     /// Clears every stage.
-    ///
-    /// Called when the stream restarts. A filter holding samples from before a
-    /// discontinuity releases them across it, and a gain loop that adapted to a
-    /// level that no longer exists opens the next block at the wrong one.
+    /// Called when the stream restarts. A filter holding samples from before a discontinuity releases them across it, and a gain loop that adapted to a level that no longer exists opens the next block at the wrong one.
     pub fn reset(&mut self) {
         self.front.reset();
         self.wide.reset();
@@ -206,11 +155,7 @@ impl ReceiverChain {
     }
 
     /// Processes one block, writing the demodulated audio into the destination.
-    ///
-    /// Takes pairs and produces one real channel, because that is what the two
-    /// ends genuinely are: the input may be a quadrature pair and the output is
-    /// what reaches an ear. The quadrature slot is ignored on a real input,
-    /// which lets the caller hand over whatever it has without knowing the mode.
+    /// Input: pairs, of which the quadrature slot is ignored on a real input. Output: one real channel.
     pub fn process(&mut self, input: &[[f32; 2]], out: &mut Vec<f32>) {
         out.clear();
         out.reserve(input.len());
@@ -226,9 +171,7 @@ impl ReceiverChain {
             audio = self.notch.sample(audio);
             audio = self.nr.sample(audio);
 
-            // The gate reads the signal before the gain loop touches it, and is
-            // applied to the output. Measuring the gain controlled signal would
-            // be measuring the target, which every signal reaches.
+            // The gate reads the signal before the gain loop touches it, and is applied to the output. Measuring the gain controlled signal would be measuring the target, which every signal reaches.
             let gate = self.squelch.sample(audio);
             out.push(self.agc.sample(audio) * gate);
         }

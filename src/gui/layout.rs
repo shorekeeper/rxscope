@@ -1,28 +1,8 @@
 //! Flexbox layout over a flat node arena.
-//!
-//! Supported: row and column direction, wrapping, grow, shrink, basis, fixed
-//! and percentage sizes, minimum and maximum constraints, margin, padding,
-//! gap, justification along the main axis and alignment along the cross axis
-//! including stretch. Absolute positioning is not part of the model; the two
-//! floating elements the interface needs, the combo box list and the debug
-//! overlay, are drawn outside the tree.
-//!
-//! One deliberate deviation from CSS: shrink defaults to zero instead of one.
-//! In a browser the viewport scrolls, so shrinking everything to fit is a
-//! reasonable default. Here the window is the viewport and a settings column
-//! is always taller than it, so a shrink of one propagates a negative free
-//! space through the whole tree and compresses unrelated chrome. With a
-//! default of zero an oversized subtree simply overflows and is clipped or
-//! scrolled, and compression happens only where it was asked for.
-//!
-//! The solver runs in two passes. The measure pass walks bottom up and stores
-//! an intrinsic size for every node: leaves report the size handed in at build
-//! time, containers report the sum of their children along the main axis and
-//! the largest child along the cross axis. The arrange pass walks top down,
-//! distributes the free space of each line and writes final rectangles.
-//!
-//! Rectangles are rounded to whole pixels as they are assigned, so a one pixel
-//! border never lands between two pixels and turns grey.
+//! Supported: row and column direction, wrapping, grow, shrink, basis, fixed and percentage sizes, minimum and maximum constraints, margin, padding, gap, justification along the main axis and alignment along the cross axis including stretch. Absolute positioning is not part of the model; the two floating elements the interface needs, the combo box list and the debug overlay, are drawn outside the tree.
+//! One deliberate deviation from CSS: shrink defaults to zero instead of one. In a browser the viewport scrolls, so shrinking everything to fit is a reasonable default. Here the window is the viewport and a settings column is always taller than it, so a shrink of one propagates a negative free space through the whole tree and compresses unrelated chrome. With a default of zero an oversized subtree simply overflows and is clipped or scrolled, and compression happens only where it was asked for.
+//! The solver runs in two passes. The measure pass walks bottom up and stores an intrinsic size for every node: leaves report the size handed in at build time, containers report the sum of their children along the main axis and the largest child along the cross axis. The arrange pass walks top down, distributes the free space of each line and writes final rectangles.
+//! Rectangles are rounded to whole pixels as they are assigned, so a one pixel border never lands between two pixels and turns grey.
 
 #![allow(dead_code)]
 
@@ -51,8 +31,7 @@ pub enum Align {
     Stretch,
 }
 
-/// Size specification. Percentages resolve against the content box of the
-/// parent, which is known before any child is placed.
+/// Size specification. Percentages resolve against the content box of the parent, which is known before any child is placed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Dim {
     Auto,
@@ -135,9 +114,7 @@ pub struct Style {
     pub margin: Edges,
     pub padding: Edges,
     pub gap: f32,
-    /// Marks a viewport that scrolls its content along the main axis. Such a
-    /// node reports no intrinsic main extent, so the tree above it is sized by
-    /// the window rather than by the length of the list inside.
+    /// Marks a viewport that scrolls its content along the main axis. Such a node reports no intrinsic main extent, so the tree above it is sized by the window rather than by the length of the list inside.
     pub scroll: bool,
 }
 
@@ -175,8 +152,7 @@ impl Style {
         Style { direction: Direction::Column, ..Style::default() }
     }
 
-    /// Row that centres its children on the cross axis instead of stretching
-    /// them, which is what a line of controls needs.
+    /// Row that centres its children on the cross axis instead of stretching them, which is what a line of controls needs.
     pub fn row_centered() -> Style {
         Style { direction: Direction::Row, align_items: Align::Center, ..Style::default() }
     }
@@ -325,11 +301,19 @@ pub fn solve(nodes: &mut Vec<LayoutNode>, root: usize, viewport: Rect) {
     arrange(nodes, root, viewport);
 }
 
+/// Solves a tree that stands beside the tree of the root in the same arena, such as a floating panel. The tree is measured on its own, `place` turns its intrinsic size into the rectangle it is to occupy, and its nodes are arranged there.
+pub fn solve_detached(nodes: &mut Vec<LayoutNode>, root: usize, place: impl FnOnce([f32; 2]) -> Rect) {
+    if root >= nodes.len() {
+        return;
+    }
+    let size = measure(nodes, root);
+    arrange(nodes, root, place(size));
+}
+
 /// Bottom up intrinsic sizing.
 fn measure(nodes: &mut Vec<LayoutNode>, id: usize) -> [f32; 2] {
     let style = nodes[id].style;
-    // The child list is copied because the recursion needs the arena mutably.
-    // Trees here hold a few hundred nodes, so the copy is not a concern.
+    // The child list is copied because the recursion needs the arena mutably. Trees here hold a few hundred nodes, so the copy is not a concern.
     let kids = nodes[id].children.clone();
     let (ma, ca) = axes(style.direction);
 
@@ -351,9 +335,7 @@ fn measure(nodes: &mut Vec<LayoutNode>, id: usize) -> [f32; 2] {
         }
     }
 
-    // A scrolling viewport hides the length of its content from the parent.
-    // Reporting the real extent would make every ancestor grow to fit the
-    // list, which is exactly what the scroll bar exists to avoid.
+    // A scrolling viewport hides the length of its content from the parent. Reporting the real extent would make every ancestor grow to fit the list, which is exactly what the scroll bar exists to avoid.
     if style.scroll {
         main = 0.0;
     }
@@ -362,8 +344,7 @@ fn measure(nodes: &mut Vec<LayoutNode>, id: usize) -> [f32; 2] {
     size[ma] = main + style.padding.main(style.direction);
     size[ca] = cross + style.padding.cross(style.direction);
 
-    // An explicit size replaces the measured one; percentages cannot be
-    // resolved yet and fall back to the content size.
+    // An explicit size replaces the measured one; percentages cannot be resolved yet and fall back to the content size.
     if let Dim::Px(v) = style.width {
         size[0] = v;
     }
@@ -405,8 +386,7 @@ fn arrange(nodes: &mut Vec<LayoutNode>, id: usize, rect: Rect) {
     let mut main_size = vec![0.0f32; n];
     let mut cross_size = vec![0.0f32; n];
 
-    // Base size along the main axis: the basis wins, then an explicit size on
-    // that axis, then the measured intrinsic.
+    // Base size along the main axis: the basis wins, then an explicit size on that axis, then the measured intrinsic.
     for (i, &k) in kids.iter().enumerate() {
         let ks = nodes[k].style;
         let explicit = if ma == 0 { ks.width } else { ks.height };
@@ -472,10 +452,7 @@ fn arrange(nodes: &mut Vec<LayoutNode>, id: usize, rect: Rect) {
                 }
             }
         } else if free < 0.0 && shrink_total > 0.0 {
-            // Shrink is weighted by the base size, matching the flexbox rule
-            // that a large item gives up more space than a small one. Only
-            // nodes that opted in take part, so fixed chrome keeps its size
-            // and the overflow lands on the element that can absorb it.
+            // Shrink is weighted by the base size, matching the flexbox rule that a large item gives up more space than a small one. Only nodes that opted in take part, so fixed chrome keeps its size and the overflow lands on the element that can absorb it.
             for i in s0..s1 {
                 let ks = nodes[kids[i]].style;
                 let weight = ks.shrink * main_size[i] / shrink_total;
@@ -493,8 +470,7 @@ fn arrange(nodes: &mut Vec<LayoutNode>, id: usize, rect: Rect) {
             main_size[i] = clamp(main_size[i], lo, hi);
         }
 
-        // Cross axis sizing. A single line stretches into the full content
-        // box; wrapped lines stretch into the tallest item of the line.
+        // Cross axis sizing. A single line stretches into the full content box; wrapped lines stretch into the tallest item of the line.
         let mut line_cross = 0.0f32;
         for i in s0..s1 {
             let ks = nodes[kids[i]].style;
@@ -591,8 +567,7 @@ fn arrange(nodes: &mut Vec<LayoutNode>, id: usize, rect: Rect) {
     nodes[id].content_main = total_main_extent;
 }
 
-/// Clamp that tolerates an inverted range instead of panicking, which the f32
-/// method does.
+/// Clamp that tolerates an inverted range instead of panicking, which the f32 method does.
 fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
     if hi < lo {
         return lo;

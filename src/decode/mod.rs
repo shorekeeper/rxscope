@@ -1,23 +1,7 @@
 //! Decoder bank.
-//!
-//! Owns the keying channel bank, the teleprinter demodulator, the classifier and
-//! the text log. Runs on the interface thread, right after the spectrum: the
-//! decoders need the same samples the display consumed, and the classifier needs
-//! the spectrum the display produced.
-//!
-//! Cost is dominated by the tone banks. A keying channel evaluates about six
-//! hundred thousand operations per second of audio and the teleprinter path is of
-//! the same order, so a full bank stays two orders of magnitude below the frame
-//! budget. No separate thread is warranted; adding one would only introduce a
-//! second queue and a second source of latency.
-//!
-//! Two decisions are taken at different scopes and must not be confused. The
-//! classifier decides what the band as a whole is carrying, which is what the
-//! status line reports and what gates the teleprinter text. Each keying channel
-//! decides for itself whether it is decoding real traffic, from its own pattern
-//! match rate and element statistics. Gating the keying text globally would
-//! silence every carrier as soon as one shifted pair dominated the peak list,
-//! which is precisely the case multi channel operation exists to handle.
+//! Owns the keying channel bank, the teleprinter demodulator, the classifier and the text log. Runs on the interface thread, right after the spectrum: the decoders need the same samples the display consumed, and the classifier needs the spectrum the display produced.
+//! Cost is dominated by the tone banks. A keying channel evaluates about six hundred thousand operations per second of audio and the teleprinter path is of the same order, so a full bank stays two orders of magnitude below the frame budget at the rates a transceiver delivers. A wide quadrature capture multiplies all of it by the rate, so the demodulators of one block may be spread over a worker pool: they share nothing but the block, and they are joined before the text is drained, so no queue and no latency is added.
+//! Two decisions are taken at different scopes and must not be confused. The classifier decides what the band as a whole is carrying, which is what the status line reports and what gates the teleprinter text. Each keying channel decides for itself whether it is decoding real traffic, from its own pattern match rate and element statistics. Gating the keying text globally would silence every carrier as soon as one shifted pair dominated the peak list, which is precisely the case multi channel operation exists to handle.
 
 pub mod baudot;
 pub mod channels;
@@ -37,17 +21,34 @@ use channels::{ChannelInfo, CwChannelBank};
 use classify::{Classifier, Estimate};
 use fsk::FskDecoder;
 use log::DecodeLog;
+use morse::MorseDecoder;
 use psk::PskDecoder;
 
+use crate::core::pool::Pool;
+
 /// Phase clustering the text needs before it is printed.
-///
-/// Beside the framing rather than instead of it, because the two answer
-/// different questions and only the pair separates a transmission from an empty
-/// band: the framing says the bits form codes the alphabet holds, which noise
-/// manages often, and the clustering says there is modulation to read them out
-/// of. Stricter than the figure the classifier scores with, because printing is
-/// the irreversible step: a page of punctuation is read as a receiver fault.
+/// Beside the framing rather than instead of it, because the two answer different questions and only the pair separates a transmission from an empty band: the framing says the bits form codes the alphabet holds, which noise manages often, and the clustering says there is modulation to read them out of. Stricter than the figure the classifier scores with, because printing is the irreversible step: a page of punctuation is read as a receiver fault.
 const PSK_MIN_QUALITY: f32 = 0.40;
+
+/// Framing quality the teleprinter text needs before it is printed. The figure reads nought on noise, so this is a demodulator framing most characters with the eye at least half open.
+const FSK_MIN_QUALITY: f32 = 0.35;
+
+/// Distance the wanted centre must be from the phase demodulator before it is retuned, in hertz. Beyond what its own correction reaches, and well above the pass to pass movement of a spectrum peak: a retune discards the correction, so following the peak exactly means never holding one.
+const PSK_RETUNE_HZ: f32 = 10.0;
+
+/// Share of resolved codes at which the phase demodulator is left where it is.
+const PSK_HOLD_LOCK: f32 = 0.5;
+
+/// Samples times demodulators below which a block stays on the calling thread.
+/// Waking a worker costs tens of microseconds, and a demodulator spends some tens of nanoseconds per sample. Below this product the whole block is cheaper than the wakeups: the ordinary case at a transceiver audio rate, where one display frame carries a few hundred samples. A wide quadrature capture and a backlog after a stall are the cases that cross it.
+const PARALLEL_MIN_WORK: usize = 8192;
+
+/// One demodulator, as a job of the block being fed.
+enum Task<'a> {
+    Cw(&'a mut MorseDecoder),
+    Fsk(&'a mut FskDecoder),
+    Psk(&'a mut PskDecoder),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -69,9 +70,7 @@ impl Mode {
         }
     }
 
-    /// Localization key. The short form returned by as_str is what goes into the
-    /// transcript file, which must stay stable and in one language whatever the
-    /// interface is set to.
+    /// Localization key. The short form returned by as_str is what goes into the transcript file, which must stay stable and in one language whatever the interface is set to.
     pub fn key(self) -> &'static str {
         match self {
             Mode::Unknown => "mode.none",
@@ -83,8 +82,7 @@ impl Mode {
     }
 }
 
-/// Everything the interface reports about the decoders. The keying figures
-/// describe the focused channel; the channel list carries the rest.
+/// Everything the interface reports about the decoders. The keying figures describe the focused channel; the channel list carries the rest.
 #[derive(Debug, Clone, Copy)]
 pub struct DecoderStatus {
     pub mode: Mode,
@@ -120,10 +118,7 @@ pub struct DecoderStatus {
     pub cw_channels: usize,
     pub cw_focus: u32,
     /// Observed gap between characters, in units.
-    ///
-    /// Three for an ordinary transmission and more for a Farnsworth one, which is
-    /// what an operator needs to see: it says which of the two is arriving, and
-    /// therefore which word boundary is being applied.
+    /// Three for an ordinary transmission and more for a Farnsworth one, which is what an operator needs to see: it says which of the two is arriving, and therefore which word boundary is being applied.
     pub cw_char_gap_units: f32,
     /// True while the automatic search holds the tone polarity reversed.
     pub fsk_auto_inverted: bool,
@@ -157,8 +152,7 @@ pub struct DecoderBank {
     /// Scratch identity list, for reconciling the log against the bank.
     ids: Vec<u32>,
     last_mode: Mode,
-    /// Seconds since the last mode note. A change that oscillates would
-    /// otherwise fill the log faster than the traffic it is annotating.
+    /// Seconds since the last mode note. A change that oscillates would otherwise fill the log faster than the traffic it is annotating.
     note_cooldown: f32,
 }
 
@@ -191,10 +185,7 @@ impl DecoderBank {
     }
 
     /// Tells every demodulator which arrangement it is in.
-    ///
-    /// Applied unconditionally rather than on a change, because a rebuild
-    /// produces detectors that default to the one sided form and would otherwise
-    /// fold the spectrum until the next time the setting moved.
+    /// Applied unconditionally rather than on a change, because a rebuild produces detectors that default to the one sided form and would otherwise fold the spectrum until the next time the setting moved.
     fn apply_arrangement(&mut self) {
         self.cw.set_complex(self.complex);
         self.fsk.set_complex(self.complex);
@@ -205,14 +196,12 @@ impl DecoderBank {
         self.classifier.estimate()
     }
 
-    /// Decayed peak hold the channel allocator searches. Empty until the first
-    /// analysis pass has run.
+    /// Decayed peak hold the channel allocator searches. Empty until the first analysis pass has run.
     pub fn held_spectrum(&self) -> &[f32] {
         self.classifier.held_spectrum()
     }
 
-    /// Median of the held spectrum, the reference every peak is measured
-    /// against.
+    /// Median of the held spectrum, the reference every peak is measured against.
     pub fn noise_floor_db(&self) -> f32 {
         self.classifier.noise_floor_db()
     }
@@ -281,22 +270,22 @@ impl DecoderBank {
     }
 
     /// Consumes one block at the decoder rate.
-    ///
-    /// The pair rather than its reduction, because a reduction is real and the
-    /// spectrum of a real signal is symmetric about nought: on a quadrature
-    /// input every station below the tuning point would arrive superimposed on
-    /// whatever sits above it, one detector would hear two of them, and the
-    /// display would draw the channel on the opposite side of the dial.
-    pub fn feed(&mut self, frames: &[[f32; 2]], settings: &Settings) {
+    /// The pair rather than its reduction, because a reduction is real and the spectrum of a real signal is symmetric about nought: on a quadrature input every station below the tuning point would arrive superimposed on whatever sits above it, one detector would hear two of them, and the display would draw the channel on the opposite side of the dial.
+    /// `local` is work of the caller that needs nothing from the decoders. It runs once, on the calling thread, beside the demodulators when the block is large enough to be worth spreading over the pool and before them otherwise, and its result is returned. Everything is joined before the text is drained, so the log does not depend on which thread ran what.
+    pub fn feed<R>(
+        &mut self,
+        frames: &[[f32; 2]],
+        settings: &Settings,
+        pool: &Pool,
+        local: impl FnOnce() -> R,
+    ) -> R {
         if frames.is_empty() {
-            return;
+            return local();
         }
         let dt = frames.len() as f32 / self.rate.max(1) as f32;
         let est = self.classifier.estimate();
 
-        // The same correction the display applies, so a peak the classifier
-        // found is a peak the detector can reach. Recomputed per block rather
-        // than cached: two trigonometric calls against a few thousand samples.
+        // The same correction the display applies, so a peak the classifier found is a peak the detector can reach. Recomputed per block rather than cached: two trigonometric calls against a few thousand samples.
         let mut samples = std::mem::take(&mut self.iq);
         samples.clear();
         samples.reserve(frames.len());
@@ -320,16 +309,13 @@ impl DecoderBank {
                 samples.push(Complex::new(v, 0.0));
             }
         }
-        let samples: &[Complex] = &samples;
+        // Kept under a name of its own so the allocation can be handed back at the end of the block.
+        let iq = samples;
+        let samples: &[Complex] = &iq;
 
-        // Retuning is applied per block rather than through a rebuild, so a
-        // manual setting takes effect immediately. With several channels the
-        // frequency below only seeds an empty bank; allocation runs on the
-        // spectrum pass instead.
+        // Retuning is applied per block rather than through a rebuild, so a manual setting takes effect immediately. With several channels the frequency below only seeds an empty bank; allocation runs on the spectrum pass instead.
         if settings.morse.enabled {
-            // Validity is a flag rather than a magnitude, because on a two sided
-            // spectrum the tuning point is nought and everything below it is a
-            // real position: a test against fifty hertz abandoned half the band.
+            // Validity is a flag rather than a magnitude, because on a two sided spectrum the tuning point is nought and everything below it is a real position: a test against fifty hertz abandoned half the band.
             let wanted = if settings.morse.auto_tone && est.tone_valid {
                 est.tone_hz
             } else {
@@ -338,43 +324,58 @@ impl DecoderBank {
             self.cw.anchor(wanted, &settings.morse);
         }
         if settings.rtty.enabled {
-            let mark = if settings.rtty.auto_shift && est.tone_valid {
-                est.mark_hz
+            // The pair as one fact. A mark taken from the estimate before any pair exists is nought, which is a frequency rather than an absence.
+            let (mark, shift) = if settings.rtty.auto_shift && est.pair_valid {
+                (est.mark_hz, est.shift_hz)
             } else {
-                settings.rtty.mark_hz
-            };
-            let shift = if settings.rtty.auto_shift && est.shift_hz > 20.0 {
-                est.shift_hz
-            } else {
-                settings.rtty.shift_hz
+                (settings.rtty.mark_hz, settings.rtty.shift_hz)
             };
             self.fsk.set_tones(mark, shift);
         }
 
         if settings.psk.enabled {
-            // The peak search finds this format directly, because the signal is
-            // a carrier rather than a tone being switched on and off: its own
-            // envelope only dips at a reversal, so it looks like a station that
-            // never stops transmitting.
-            let wanted = if settings.psk.auto_centre && est.tone_valid {
-                est.tone_hz
+            // The peak search finds this format directly, because the signal is a carrier rather than a tone being switched on and off: its own envelope only dips at a reversal, so it looks like a station that never stops transmitting.
+            // The midpoint of an idling pair is taken when the peaks show one, the tracked tone otherwise. Either is followed only past a distance the demodulator cannot close itself, and not at all while it is resolving characters where it stands.
+            if !settings.psk.auto_centre || !(est.psk_valid || est.tone_valid) {
+                self.psk.set_centre(settings.psk.centre_hz);
             } else {
-                settings.psk.centre_hz
+                let wanted = if est.psk_valid { est.psk_hz } else { est.tone_hz };
+                let pk = self.psk.stats();
+                let holding = pk.quality >= PSK_MIN_QUALITY && pk.lock >= PSK_HOLD_LOCK;
+                if !holding && (wanted - self.psk.centre_hz()).abs() > PSK_RETUNE_HZ {
+                    self.psk.set_centre(wanted);
+                }
+            }
+        }
+
+        // Every demodulator is one job: it reads the block and writes only its own state. A switched off one is left out rather than called, which is what its own first test would have decided.
+        let out = {
+            let DecoderBank { cw, fsk, psk, .. } = self;
+            let mut tasks: Vec<Task<'_>> = Vec::with_capacity(cw.len() + 2);
+            if settings.morse.enabled {
+                tasks.extend(cw.decoders_mut().map(Task::Cw));
+            }
+            if settings.rtty.enabled {
+                tasks.push(Task::Fsk(fsk));
+            }
+            if settings.psk.enabled {
+                tasks.push(Task::Psk(psk));
+            }
+            let run = |task: &mut Task<'_>| match task {
+                Task::Cw(decoder) => decoder.feed(samples, &settings.morse),
+                Task::Fsk(decoder) => decoder.feed(samples, &settings.rtty),
+                Task::Psk(decoder) => decoder.feed(samples, &settings.psk),
             };
-            self.psk.set_centre(wanted);
-        }
+            if pool.threads() > 1 && samples.len() * tasks.len() >= PARALLEL_MIN_WORK {
+                pool.for_each_mut(&mut tasks, run, local)
+            } else {
+                let out = local();
+                tasks.iter_mut().for_each(run);
+                out
+            }
+        };
 
-        if settings.morse.enabled {
-            self.cw.feed(samples, &settings.morse);
-        }
-        self.fsk.feed(samples, &settings.rtty);
-        self.psk.feed(samples, &settings.psk);
-
-        // Keying text. The gate is per channel and comes from the keying section
-        // rather than from the classifier: a channel that is not producing table
-        // entries is not producing traffic, whatever the rest of the band looks
-        // like, and the classifier threshold answers a different question at a
-        // different scope.
+        // Keying text. The gate is per channel and comes from the keying section rather than from the classifier: a channel that is not producing table entries is not producing traffic, whatever the rest of the band looks like, and the classifier threshold answers a different question at a different scope.
         let auto = settings.classifier.enabled && settings.classifier.auto_switch_decoder;
         let floor = settings.morse.print_threshold;
         if settings.morse.enabled {
@@ -386,16 +387,8 @@ impl DecoderBank {
             });
         }
 
-        // Text from a signal that occupies the whole passband rather than one
-        // tone inside it. This stays under the global decision, because a shifted
-        // pair and a reversing carrier are properties of the band rather than of
-        // one carrier, and the framing lock is an independent check on top of it:
-        // a pair of tones can look right while the stop bits never line up.
-        //
-        // One of the two at a time, whichever the mode names. They share a text
-        // line because they are alternatives rather than companions: a band
-        // carries a teleprinter signal or a phase modulated one, and interleaving
-        // both into one line would destroy each of them.
+        // Text from a signal that occupies the whole passband rather than one tone inside it. This stays under the global decision, because a shifted pair and a reversing carrier are properties of the band rather than of one carrier, and the framing lock is an independent check on top of it: a pair of tones can look right while the stop bits never line up.
+        // One of the two at a time, whichever the mode names. They share a text line because they are alternatives rather than companions: a band carries a teleprinter signal or a phase modulated one, and interleaving both into one line would destroy each of them.
         let wide_mode = if auto {
             let confident = est.confidence >= settings.classifier.min_confidence;
             if confident { est.mode } else { Mode::Unknown }
@@ -407,13 +400,13 @@ impl DecoderBank {
             Mode::Unknown
         };
 
-        // Both are drained whichever is printed. A buffer nobody empties grows
-        // for as long as the other decoder holds the mode, and the text it then
-        // released would be minutes old.
+        // Both are drained whichever is printed. A buffer nobody empties grows for as long as the other decoder holds the mode, and the text it then released would be minutes old.
         let mut scratch = std::mem::take(&mut self.scratch);
         scratch.clear();
         self.fsk.drain(&mut scratch);
-        if matches!(wide_mode, Mode::Rtty | Mode::Navtex) && self.fsk.stats().lock > 0.4 {
+        if matches!(wide_mode, Mode::Rtty | Mode::Navtex)
+            && self.fsk.stats().quality > FSK_MIN_QUALITY
+        {
             self.log.push_text(0, self.fsk.mark_hz(), &scratch, wide_mode);
         }
 
@@ -428,8 +421,7 @@ impl DecoderBank {
         }
         self.scratch = scratch;
 
-        // Lines belonging to a channel that has been retired are finished, so a
-        // partial word does not sit at the bottom of the panel indefinitely.
+        // Lines belonging to a channel that has been retired are finished, so a partial word does not sit at the bottom of the panel indefinitely.
         self.cw.ids(&mut self.ids);
         self.log.retain_channels(&self.ids);
 
@@ -470,20 +462,13 @@ impl DecoderBank {
         self.log.tick(dt);
 
         // The buffer is handed back so the next block reuses the allocation.
-        let mut held = samples.to_vec();
-        held.clear();
-        self.iq = held;
+        self.iq = iq;
+        out
     }
 
     /// Feeds the classifier one spectrum snapshot and runs one allocation pass.
-    ///
-    /// Allocation reads the peak list the classifier just refreshed, so the two
-    /// run together: doing it per audio block instead would repeat the same
-    /// decision several times over one analysis interval.
-    ///
-    /// The frequency of the first bin travels with the slice, because a two
-    /// sided spectrum does not start at nought and every position derived from
-    /// it would otherwise be out by the Nyquist frequency.
+    /// Allocation reads the peak list the classifier just refreshed, so the two run together: doing it per audio block instead would repeat the same decision several times over one analysis interval.
+    /// The frequency of the first bin travels with the slice, because a two sided spectrum does not start at nought and every position derived from it would otherwise be out by the Nyquist frequency.
     pub fn observe_spectrum(
         &mut self,
         bins: &[f32],
@@ -492,15 +477,8 @@ impl DecoderBank {
         dt: f32,
         settings: &Settings,
     ) {
-        // Where a channel may be opened. Two different questions behind one
-        // name, and they need two different answers.
-        //
-        // Audio from a transceiver occupies three kilohertz and the passband
-        // setting describes it exactly. A quadrature input occupies whatever the
-        // converter captured, which is two orders of magnitude more, and the
-        // same setting applied there confines the search to a sliver around the
-        // dial: every station on the band is then invisible to the allocator and
-        // the bank never opens a second channel.
+        // Where a channel may be opened. Two different questions behind one name, and they need two different answers.
+        // Audio from a transceiver occupies three kilohertz and the passband setting describes it exactly. A quadrature input occupies whatever the converter captured, which is two orders of magnitude more, and the same setting applied there confines the search to a sliver around the dial: every station on the band is then invisible to the allocator and the bank never opens a second channel.
         let nyquist = self.rate as f32 * 0.5;
         let passband = if self.complex {
             let stated = settings.dsp.search_span_hz;
@@ -528,39 +506,23 @@ impl DecoderBank {
         );
 
         if settings.morse.enabled {
-            // The peak list is copied out because allocation takes the bank
-            // mutably while the classifier still owns the slice.
+            // The peak list is copied out because allocation takes the bank mutably while the classifier still owns the slice.
             let peaks: Vec<(f32, f32)> = self.classifier.peaks().to_vec();
             self.cw.allocate(&peaks, &settings.morse, dt);
         }
     }
 
     /// Slides the search surface after a retune.
-    ///
-    /// The keying channels are left alone. Each carries its own correction loop
-    /// and is re-placed by the allocator within a pass, so a small retune is
-    /// absorbed and a large one retires the channel and opens a new one, which
-    /// is the right outcome: past a detector width the old estimates describe a
-    /// different station.
+    /// The keying channels are left alone. Each carries its own correction loop and is re-placed by the allocator within a pass, so a small retune is absorbed and a large one retires the channel and opens a new one, which is the right outcome: past a detector width the old estimates describe a different station.
     pub fn shift_history(&mut self, bins: i32, bin_hz: f32) {
         self.classifier.shift(bins, bin_hz);
+        self.cw.forget_barred();
     }
 
     /// Points a keying channel at a frequency the operator picked.
-    ///
-    /// The frequency is snapped to the nearest carrier first. A pointing device
-    /// cannot resolve a few hertz and does not need to: the click states a
-    /// neighbourhood, the spectrum states where inside it the signal is, and the
-    /// detector closes whatever is left over with its own tracking loop.
-    ///
-    /// The radius is the caller's business. It has to stay small: a wide search
-    /// snaps onto the strongest neighbour rather than onto the carrier the
-    /// operator pointed at, which is the opposite of a manual tune.
-    ///
-    /// Returns the frequency the channel was actually placed on rather than the
-    /// one that was asked for. The bank moves a request that falls within half a
-    /// detector width of an edge, and a caller that reported the request instead
-    /// would name a frequency no detector occupies.
+    /// The frequency is snapped to the nearest carrier first. A pointing device cannot resolve a few hertz and does not need to: the click states a neighbourhood, the spectrum states where inside it the signal is, and the detector closes whatever is left over with its own tracking loop.
+    /// The radius is the caller's business. It has to stay small: a wide search snaps onto the strongest neighbour rather than onto the carrier the operator pointed at, which is the opposite of a manual tune.
+    /// Returns the frequency the channel was actually placed on rather than the one that was asked for. The bank moves a request that falls within half a detector width of an edge, and a caller that reported the request instead would name a frequency no detector occupies.
     pub fn tune_to(
         &mut self,
         hz: f32,
@@ -576,17 +538,12 @@ impl DecoderBank {
             crate::log_debug!("decode", "click at {:.0} Hz snapped to {:.1} Hz", hz, snapped);
         }
 
-        // The bank decides first and everything else follows it. Telling the
-        // classifier the request rather than the placement would leave it
-        // tracking a tone no detector is listening to, and the tracker would
-        // then drag the whole bank back towards it.
+        // The bank decides first and everything else follows it. Telling the classifier the request rather than the placement would leave it tracking a tone no detector is listening to, and the tracker would then drag the whole bank back towards it.
         let placed = self.cw.tune_to(snapped, &settings.morse);
         self.classifier.force_tone(placed);
         let shift = self.fsk.shift_hz();
         self.fsk.set_tones(placed, shift);
-        // The same gesture points every demodulator, because the operator pointed
-        // at a signal rather than at one of them: which is the right reading of
-        // it is the classifier's decision and it is taken separately.
+        // The same gesture points every demodulator, because the operator pointed at a signal rather than at one of them: which is the right reading of it is the classifier's decision and it is taken separately.
         self.psk.set_centre(placed);
         placed
     }
@@ -610,14 +567,10 @@ impl DecoderBank {
     }
 
     /// Moves one channel, and points the other demodulators with it.
-    ///
-    /// Returns the frequency it was placed on, which differs from the request
-    /// within half a detector width of an edge.
+    /// Returns the frequency it was placed on, which differs from the request within half a detector width of an edge.
     pub fn move_channel(&mut self, id: u32, hz: f32) -> f32 {
         let placed = self.cw.move_to(id, hz);
-        // The tracker is told where the bank actually went rather than what was
-        // asked for; otherwise it would follow a tone no detector is listening
-        // to and would drag the whole bank back towards it.
+        // The tracker is told where the bank actually went rather than what was asked for; otherwise it would follow a tone no detector is listening to and would drag the whole bank back towards it.
         self.classifier.force_tone(placed);
         placed
     }
@@ -637,12 +590,7 @@ impl DecoderBank {
 }
 
 /// Fingerprint of everything that forces a demodulator rebuild.
-///
-/// The keying detector plans its analysis window from the requested bandwidth
-/// and from the working speed, so both belong here. Values applied per block,
-/// such as the tone frequency, the inversion flag or the parity mode, do not,
-/// and neither does the channel count: opening and closing channels is the job
-/// of the allocator, not of a rebuild.
+/// The keying detector plans its analysis window from the requested bandwidth and from the working speed, so both belong here. Values applied per block, such as the tone frequency, the inversion flag or the parity mode, do not, and neither does the channel count: opening and closing channels is the job of the allocator, not of a rebuild.
 fn signature(settings: &Settings, rate: u32, complex: bool) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut mix = |v: u64| {
@@ -650,22 +598,15 @@ fn signature(settings: &Settings, rate: u32, complex: bool) -> u64 {
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     };
     mix(rate as u64);
-    // The arrangement decides what a detector measures as surely as the geometry
-    // does, so a change to it has to reach every demodulator.
+    // The arrangement decides what a detector measures as surely as the geometry does, so a change to it has to reach every demodulator.
     mix(u64::from(complex));
-    // The width and the working speed are absent deliberately. Both reach the
-    // detectors through their own paths, per channel and per block, and folding
-    // them in here made every step of either control rebuild the whole bank and
-    // discard the level and timing estimates of every channel in it.
+    // The width and the working speed are absent deliberately. Both reach the detectors through their own paths, per channel and per block, and folding them in here made every step of either control rebuild the whole bank and discard the level and timing estimates of every channel in it.
     mix(settings.morse.wpm_min.to_bits() as u64);
     mix(settings.morse.wpm_max.to_bits() as u64);
     mix(settings.rtty.baud.to_bits() as u64);
     mix(settings.rtty.data_bits as u64);
     mix(settings.rtty.stop_bits.to_bits() as u64);
     mix(settings.rtty.alphabet as u64 + 1);
-    // The phase demodulator contributes only through the rate above. Its symbol
-    // rate is stated by the format and is not a setting, so nothing an operator
-    // can move changes the geometry of its filter; the centre frequency is
-    // applied per block like every other retuning.
+    // The phase demodulator contributes only through the rate above. Its symbol rate is stated by the format and is not a setting, so nothing an operator can move changes the geometry of its filter; the centre frequency is applied per block like every other retuning.
     h
 }

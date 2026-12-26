@@ -1,35 +1,10 @@
 //! Cyclic recording and export.
-//!
-//! ## Where the audio is taken from
-//!
-//! The capture chain, at the decoder rate, through a queue of its own. Three
-//! places were possible and the other two are wrong.
-//!
-//! The device rate is wrong because it changes with the device: a segment
-//! recorded through one sound card would replay through a chain planned for
-//! another, and every timing estimate in the decoders is expressed in samples.
-//!
-//! The interface thread is wrong because it drops blocks under backlog. That is
-//! correct behaviour for a display, which must stay in real time, and it is the
-//! one behaviour a recording cannot have: a gap in a file is not recoverable and
-//! nothing downstream can tell it from a transmitter that stopped.
-//!
-//! So the recorder owns a tap of its own, four seconds deep, and a thread of its
-//! own. A disk that stalls costs queue depth rather than samples, and if the
-//! queue does overflow the capture thread counts it.
-//!
-//! ## Why segments
-//!
-//! A ring on disk could be one file with a wrapping write position. Segments
-//! win on three counts, all of them about failure rather than about speed. A
-//! process that dies loses the segment it was writing rather than the whole
-//! ring. Discarding the oldest is a file delete instead of a rewrite of
-//! everything after it. And the operator can copy one out with the tools they
-//! already have.
-//!
-//! There is no manifest. The start time is in the file name, so sorting by name
-//! sorts by time, and a directory that survived a crash still scans correctly.
-//! A manifest would be one more thing that can disagree with the files.
+//! Source: the capture chain, at the decoder rate, through a queue of its own.
+//! Not the device rate: it changes with the device, and a segment would replay through a chain planned for another rate.
+//! Not the interface thread: it drops blocks under backlog to keep the display in real time, and a gap in a file is not recoverable.
+//! The recorder owns a tap four seconds deep and a thread. A stalled disk costs queue depth; an overflow is counted by the capture thread.
+//! Segments instead of one wrapping file: a process that dies loses one segment; discarding the oldest is a file delete; a segment can be copied out with ordinary tools.
+//! No manifest: the start time is in the file name, so sorting by name sorts by time, and a directory that survived a crash scans correctly.
 
 pub mod lossless;
 pub mod qoa;
@@ -50,9 +25,7 @@ use crate::core::{Error, Result};
 const CHUNK: usize = 4096;
 
 /// Time the thread waits when the tap is empty.
-///
-/// Long enough that an idle recorder costs nothing, short enough that a stop
-/// request closes the segment promptly.
+/// Long enough that an idle recorder costs nothing, short enough that a stop request closes the segment promptly.
 const IDLE_MS: u32 = 20;
 
 /// Extension every segment carries.
@@ -61,16 +34,11 @@ pub const EXTENSION: &str = "rxr";
 // ------------------------------------------------------------ shared state
 
 /// What the interface thread tells the recorder about the reception.
-///
-/// Two atomics rather than five. The mode and the sideband qualify each other,
-/// so a reader that caught one of the new pair and one of the old would write a
-/// marker describing a state the receiver was never in; packing them into one
-/// word removes the possibility rather than making it unlikely.
+/// Two atomics rather than five. The mode and the sideband qualify each other, so a reader that caught one of the new pair and one of the old would write a marker describing a state the receiver was never in; packing them into one word removes the possibility rather than making it unlikely.
 #[derive(Debug)]
 pub struct SharedMeta {
     dial: AtomicI64,
-    /// Bits 0 to 31 the tuning point as float bits, 32 to 39 the mode, 40 to 47
-    /// the sideband, 48 to 55 the flags.
+    /// Bits 0 to 31 the tuning point as float bits, 32 to 39 the mode, 40 to 47 the sideband, 48 to 55 the flags.
     packed: AtomicU64,
 }
 
@@ -184,9 +152,7 @@ impl RecorderStatus {
 pub struct RecorderConfig {
     pub directory: PathBuf,
     pub rate: u32,
-    /// Channels written. Two whenever the input carries a quadrature pair, and
-    /// one otherwise: a real input duplicates its channel and storing the copy
-    /// would double the file for nothing.
+    /// Channels written. Two whenever the input carries a quadrature pair, and one otherwise: a real input duplicates its channel and storing the copy would double the file for nothing.
     pub channels: usize,
     pub complex: bool,
     pub format: rxr::SampleFormat,
@@ -226,9 +192,7 @@ impl RecorderConfig {
 }
 
 /// Resolves a configured path against the directory of the configuration file.
-///
-/// The working directory is not it: a shortcut started from anywhere has to find
-/// the same recordings as a double click on the executable.
+/// The working directory is not it: a shortcut started from anywhere has to find the same recordings as a double click on the executable.
 pub fn resolve(path: &str) -> PathBuf {
     let stated = Path::new(path);
     if stated.is_absolute() {
@@ -315,10 +279,7 @@ impl Recorder {
     }
 
     /// Signals the thread and waits for it.
-    ///
-    /// Waiting rather than detaching, because the segment being written is only
-    /// complete once its block count is patched, and a caller that stopped the
-    /// recorder is normally about to read the directory.
+    /// Waiting rather than detaching, because the segment being written is only complete once its block count is patched, and a caller that stopped the recorder is normally about to read the directory.
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(handle) = self.handle.take() {
@@ -348,9 +309,7 @@ fn run(
     let mut block: Vec<[f32; 2]> = Vec::with_capacity(cfg.block_len);
     let mut writer: Option<rxr::Writer> = None;
     let mut blocks_in_segment = 0u32;
-    // The marker is captured when a block opens rather than when it closes: it
-    // describes the state the samples were received in, and by the time the
-    // block is full the dial may have moved.
+    // The marker is captured when a block opens rather than when it closes: it describes the state the samples were received in, and by the time the block is full the dial may have moved.
     let mut marker = rxr::Marker::default();
     let mut recorded = 0f64;
 
@@ -370,9 +329,7 @@ fn run(
                 continue;
             }
 
-            // Levels are measured here rather than taken from the capture
-            // status, because a scrub bar has to reflect the block it sits over
-            // and the status reflects whatever the last frame saw.
+            // Levels are measured here rather than taken from the capture status, because a scrub bar has to reflect the block it sits over and the status reflects whatever the last frame saw.
             let (peak, rms) = levels(&block, cfg.channels);
             marker.peak_db = peak;
             marker.rms_db = rms;
@@ -413,9 +370,7 @@ fn run(
         }
     }
 
-    // The partial block is discarded rather than padded. Padding would put up
-    // to half a second of silence at the end of every recording, and nothing
-    // downstream could tell it from a band that went quiet.
+    // The partial block is discarded rather than padded. Padding would put up to half a second of silence at the end of every recording, and nothing downstream could tell it from a band that went quiet.
     close(&mut writer, shared)?;
     prune(&cfg.directory, cfg.budget_bytes, shared);
     crate::log_info!("record", "stopped, {:.1} seconds written", recorded);
@@ -464,11 +419,7 @@ fn to_db(v: f32) -> f32 {
 }
 
 /// Builds a path whose name sorts by time.
-///
-/// The wall clock rather than a counter, because the name is what an operator
-/// reads to find a reception, and a counter says nothing about when it happened.
-/// A collision within one second is broken by a suffix rather than by
-/// overwriting.
+/// The wall clock rather than a counter, because the name is what an operator reads to find a reception, and a counter says nothing about when it happened. A collision within one second is broken by a suffix rather than by overwriting.
 fn segment_path(directory: &Path) -> (PathBuf, String) {
     let (year, month, day, hour, minute, second) = crate::platform::local_time_full();
     let base = format!(
@@ -509,11 +460,7 @@ pub struct SegmentInfo {
 }
 
 /// Lists the segments of a directory, oldest first.
-///
-/// Sorted by name, which sorts by time because the name carries it. Sorting by
-/// modification time would be the obvious alternative and is wrong: copying a
-/// directory rewrites every timestamp and the order would be whatever the copy
-/// happened to produce.
+/// Sorted by name, which sorts by time because the name carries it. Sorting by modification time would be the obvious alternative and is wrong: copying a directory rewrites every timestamp and the order would be whatever the copy happened to produce.
 pub fn scan(directory: &Path) -> Vec<SegmentInfo> {
     let mut out = Vec::new();
     let entries = match std::fs::read_dir(directory) {
@@ -538,9 +485,7 @@ pub fn scan(directory: &Path) -> Vec<SegmentInfo> {
             .unwrap_or("")
             .to_string();
 
-        // A segment that cannot be read is listed rather than hidden: an
-        // operator whose recording will not open is told which file is at fault
-        // instead of finding it missing.
+        // A segment that cannot be read is listed rather than hidden: an operator whose recording will not open is told which file is at fault instead of finding it missing.
         let (info, blocks, seconds) = match rxr::Reader::open(&path) {
             Ok(reader) => (Some(reader.info()), reader.blocks(), reader.seconds()),
             Err(_) => (None, 0, 0.0),
@@ -558,11 +503,7 @@ fn directory_bytes(directory: &Path) -> u64 {
 }
 
 /// Deletes the oldest segments until the directory is inside the budget.
-///
-/// The one thing that makes the recording cyclic. A segment that cannot be
-/// deleted stops the loop rather than being skipped: skipping it would delete
-/// the next oldest instead, and the operator would lose a recording they can
-/// still read in order to keep one they cannot.
+/// The one thing that makes the recording cyclic. A segment that cannot be deleted stops the loop rather than being skipped: skipping it would delete the next oldest instead, and the operator would lose a recording they can still read in order to keep one they cannot.
 fn prune(directory: &Path, budget: u64, shared: &Shared) {
     let mut segments = scan(directory);
     let mut total: u64 = segments.iter().map(|s| s.bytes).sum();
@@ -592,13 +533,8 @@ fn prune(directory: &Path, budget: u64, shared: &Shared) {
 // ------------------------------------------------------------------ export
 
 /// Writes a segment into an export container.
-///
-/// One segment at a time. A range across several is the business of the replay
-/// side, which knows which segments are contiguous; this is the step that turns
-/// one file into another and it has no reason to know.
-///
-/// The destination path is derived from the source name, so an export never
-/// silently replaces a different recording.
+/// One segment at a time. A range across several is the business of the replay side, which knows which segments are contiguous; this is the step that turns one file into another and it has no reason to know.
+/// The destination path is derived from the source name, so an export never silently replaces a different recording.
 pub fn export_segment(
     source: &Path,
     directory: &Path,
@@ -634,10 +570,7 @@ pub fn export_segment(
     let mut marker = rxr::Marker::default();
     let mut block: Vec<[f32; 2]> = Vec::with_capacity(info.block_len);
 
-    // The three writers share no trait. A trait would need the finish call to
-    // take the value, which a trait object cannot do, and the alternative is a
-    // finish that leaves a usable object behind, which is a worse interface than
-    // three branches.
+    // The three writers share no trait. A trait would need the finish call to take the value, which a trait object cannot do, and the alternative is a finish that leaves a usable object behind, which is a worse interface than three branches.
     let frames = match format {
         ExportFormat::Wav => {
             let mut w = wav::Writer::create(&dest, info.rate, info.channels as u16, bits)?;
@@ -665,16 +598,8 @@ pub fn export_segment(
         }
     };
 
-    // The lossless container is read back before the export is called done.
-    // The whole reason to keep every sample is to decode from them again later,
-    // and an archive that cannot be opened is worth less than no archive: the
-    // operator believes they have it. The other two formats are not checked
-    // because neither has a decoder in this build, and a check that cannot fail
-    // is not a check.
-    //
-    // A file that fails is removed rather than left behind. A file sitting in
-    // the export directory is one somebody will reach for, and one that cannot
-    // be read wastes the attempt at the moment the recording is wanted.
+    // The lossless container is read back before the export is called done. The whole reason to keep every sample is to decode from them again later, and an archive that cannot be opened is worth less than no archive: the operator believes they have it. The other two formats are not checked because neither has a decoder in this build, and a check that cannot fail is not a check.
+    // A file that fails is removed rather than left behind. A file sitting in the export directory is one somebody will reach for, and one that cannot be read wastes the attempt at the moment the recording is wanted.
     if format == ExportFormat::Lossless {
         match lossless::decode(&dest) {
             Ok((rate, channels, samples)) => {

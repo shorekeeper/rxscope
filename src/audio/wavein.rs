@@ -1,14 +1,6 @@
 //! waveIn capture loop.
-//!
-//! The legacy interface fixes the format, so sixteen bit integer stereo is
-//! requested at the configured rate and the driver either accepts it or the
-//! open fails. Buffers are recycled through a small pool: the driver fills one
-//! and signals the event, the loop drains every finished buffer and hands it
-//! straight back.
-//!
-//! Buffer memory and headers are owned by this function for the whole session.
-//! They must stay at fixed addresses while the driver holds them, which is why
-//! they live in boxed slices rather than in a growable vector.
+//! The legacy interface fixes the format, so sixteen bit integer stereo is requested at the configured rate and the driver either accepts it or the open fails. Buffers are recycled through a small pool: the driver fills one and signals the event, the loop drains every finished buffer and hands it straight back.
+//! Buffer memory and headers are owned by this function for the whole session. They must stay at fixed addresses while the driver holds them, which is why they live in boxed slices rather than in a growable vector.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -23,8 +15,7 @@ use crate::platform::win32::mm;
 const POOL: usize = 4;
 
 pub fn run(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) -> Result<()> {
-    // An empty identifier selects the wave mapper, which routes to whatever the
-    // system considers the preferred input.
+    // An empty identifier selects the wave mapper, which routes to whatever the system considers the preferred input.
     let reference = crate::audio::device::DeviceRef::parse(&cfg.device_id, cfg.backend);
     let device = if reference.is_default() {
         mm::WAVE_MAPPER
@@ -129,8 +120,7 @@ pub fn run(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) -> R
     );
 
     while !stop.load(Ordering::Relaxed) {
-        // The timeout bounds how long a stop request waits; the driver signals
-        // the event whenever a buffer completes.
+        // The timeout bounds how long a stop request waits; the driver signals the event whenever a buffer completes.
         unsafe { ffi::WaitForSingleObject(event, 100) };
 
         for i in 0..POOL {
@@ -157,8 +147,7 @@ pub fn run(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) -> R
 
     unsafe {
         mm::waveInStop(handle);
-        // Reset returns every queued buffer, which is required before the
-        // headers can be unprepared.
+        // Reset returns every queued buffer, which is required before the headers can be unprepared.
         mm::waveInReset(handle);
     }
     cleanup(handle, &mut headers, prepared, header_size, event);

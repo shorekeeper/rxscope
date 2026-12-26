@@ -1,14 +1,6 @@
 //! COM plumbing and the WASAPI interfaces.
-//!
-//! The interfaces are declared as explicit virtual tables. A COM object is a
-//! pointer to a pointer to a table of function pointers, and the tables of
-//! derived interfaces start with the table of the base interface, so the
-//! layout below mirrors the headers exactly. Method order matters and must
-//! not be changed.
-//!
-//! Only the methods the capture path calls are declared with real signatures;
-//! the rest are typed as opaque pointers to keep the table the right size,
-//! because calling method n means indexing slot n.
+//! The interfaces are declared as explicit virtual tables. A COM object is a pointer to a pointer to a table of function pointers, and the tables of derived interfaces start with the table of the base interface, so the layout below mirrors the headers exactly. Method order matters and must not be changed.
+//! Only the methods the capture path calls are declared with real signatures; the rest are typed as opaque pointers to keep the table the right size, because calling method n means indexing slot n.
 
 #![allow(non_snake_case, non_camel_case_types, dead_code)]
 
@@ -51,10 +43,7 @@ pub const E_CAPTURE: i32 = 1;
 /// Endpoint role, used only for the default device query.
 pub const E_CONSOLE: i32 = 0;
 
-/// Endpoint states. An input without jack detection is always active; one with
-/// detection reports unplugged while the socket is empty, and a device switched
-/// off in the system panel reports disabled. Both can still be listed, they
-/// simply cannot be opened until the operator fixes the cause.
+/// Endpoint states. An input without jack detection is always active; one with detection reports unplugged while the socket is empty, and a device switched off in the system panel reports disabled. Both can still be listed, they simply cannot be opened until the operator fixes the cause.
 pub const DEVICE_STATE_ACTIVE: u32 = 0x1;
 pub const DEVICE_STATE_DISABLED: u32 = 0x2;
 pub const DEVICE_STATE_NOTPRESENT: u32 = 0x4;
@@ -144,9 +133,7 @@ pub const PKEY_Device_FriendlyName: PROPERTYKEY = PROPERTYKEY {
     pid: 14,
 };
 
-/// Property variant. The real union is larger than anything read here, so the
-/// payload is declared as two words: that covers the pointer case and keeps
-/// the structure at least as large as the system expects.
+/// Property variant. The real union is larger than anything read here, so the payload is declared as two words: that covers the pointer case and keeps the structure at least as large as the system expects.
 #[repr(C)]
 pub struct PROPVARIANT {
     pub vt: u16,
@@ -163,20 +150,14 @@ impl Default for PROPVARIANT {
 }
 
 impl PROPVARIANT {
-    /// Reads the inline pointer as a wide string pointer. Valid only when vt
-    /// says the payload is a string.
+    /// Reads the inline pointer as a wide string pointer. Valid only when vt says the payload is a string.
     pub unsafe fn as_wide_ptr(&self) -> *const u16 {
         *(self.data.as_ptr() as *const *const u16)
     }
 }
 
 /// Format descriptor.
-///
-/// The platform headers wrap the wave format structures in byte packing, which
-/// is why this one is eighteen bytes and not twenty. Without the packing
-/// attribute the compiler appends two bytes of tail padding to satisfy the four
-/// byte alignment of the rate fields, every field of the extension below shifts
-/// by four, and the subformat identifier is read from the wrong offset.
+/// The platform headers wrap the wave format structures in byte packing, which is why this one is eighteen bytes and not twenty. Without the packing attribute the compiler appends two bytes of tail padding to satisfy the four byte alignment of the rate fields, every field of the extension below shifts by four, and the subformat identifier is read from the wrong offset.
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
 pub struct WAVEFORMATEX {
@@ -190,9 +171,7 @@ pub struct WAVEFORMATEX {
     pub cbSize: u16,
 }
 
-/// Extension used by every modern shared mode mix format. The union in the
-/// headers is declared as a single word; only the valid bit count is ever read
-/// from it, so the alternative names are omitted.
+/// Extension used by every modern shared mode mix format. The union in the headers is declared as a single word; only the valid bit count is ever read from it, so the alternative names are omitted.
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
 pub struct WAVEFORMATEXTENSIBLE {
@@ -203,9 +182,7 @@ pub struct WAVEFORMATEXTENSIBLE {
     pub SubFormat: GUID,
 }
 
-// Layout guards. A mismatch would misparse every device format, and the symptom
-// would be a rejected subformat rather than a compile failure, so the sizes are
-// checked here instead.
+// Layout guards. A mismatch would misparse every device format, and the symptom would be a rejected subformat rather than a compile failure, so the sizes are checked here instead.
 const _: () = assert!(std::mem::size_of::<WAVEFORMATEX>() == 18);
 const _: () = assert!(std::mem::size_of::<WAVEFORMATEXTENSIBLE>() == 40);
 
@@ -379,8 +356,7 @@ extern "system" {
     pub fn PropVariantClear(pvar: *mut PROPVARIANT) -> HRESULT;
 }
 
-/// Owning interface pointer. Release is reached through the base table, which
-/// is the first member of every derived table, so the cast is layout safe.
+/// Owning interface pointer. Release is reached through the base table, which is the first member of every derived table, so the cast is layout safe.
 pub struct ComPtr<T>(*mut T);
 
 impl<T> ComPtr<T> {
@@ -420,11 +396,7 @@ impl<T> Drop for ComPtr<T> {
 }
 
 /// Scoped COM apartment.
-///
-/// CoUninitialize is only called when this object performed the matching
-/// initialization. A thread that was already inside an apartment of the other
-/// kind reports RPC_E_CHANGED_MODE; the existing apartment stays usable for
-/// the device enumerator, so that case is not an error.
+/// CoUninitialize is only called when this object performed the matching initialization. A thread that was already inside an apartment of the other kind reports RPC_E_CHANGED_MODE; the existing apartment stays usable for the device enumerator, so that case is not an error.
 pub struct Apartment {
     owned: bool,
 }

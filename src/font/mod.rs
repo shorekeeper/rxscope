@@ -1,14 +1,6 @@
 //! Text rendering: glyph cache, atlas management and string placement.
-//!
-//! Rasterization happens once per glyph and size, on demand, on the thread
-//! that draws. A cache miss costs a few tens of microseconds; after the first
-//! frames the working set is stable and no rasterization happens at all.
-//!
-//! Positioning is integer aligned. Glyph bitmaps are cut at pixel boundaries
-//! and the pen is rounded before each quad, so an atlas texel maps one to one
-//! onto a framebuffer pixel and the nearest neighbour sampler reproduces the
-//! rasterizer output exactly. Subpixel positioning would need one cached
-//! bitmap per phase and is not worth it for a fixed layout interface.
+//! Rasterization happens once per glyph and size, on demand, on the thread that draws. A cache miss costs a few tens of microseconds; after the first frames the working set is stable and no rasterization happens at all.
+//! Positioning is integer aligned. Glyph bitmaps are cut at pixel boundaries and the pen is rounded before each quad, so an atlas texel maps one to one onto a framebuffer pixel and the nearest neighbour sampler reproduces the rasterizer output exactly. Subpixel positioning would need one cached bitmap per phase and is not worth it for a fixed layout interface.
 
 pub mod atlas;
 pub mod raster;
@@ -24,8 +16,7 @@ use atlas::Atlas;
 use raster::Rasterizer;
 use ttf::Font;
 
-/// Logical font slots. The interface face carries labels and values, the
-/// monospaced face carries decoded text, frequencies and timestamps.
+/// Logical font slots. The interface face carries labels and values, the monospaced face carries decoded text, frequencies and timestamps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontId {
     Ui = 0,
@@ -40,13 +31,11 @@ pub struct FontMetrics {
     /// Distance from the baseline down to the bottom of the descenders.
     pub descent: f32,
     pub line_gap: f32,
-    /// Baseline to baseline distance, rounded up to whole pixels so rows of
-    /// text stay aligned to the pixel grid.
+    /// Baseline to baseline distance, rounded up to whole pixels so rows of text stay aligned to the pixel grid.
     pub line_height: f32,
 }
 
-/// Cache key. The size is stored in sixty fourths of a pixel so nearby sizes
-/// share entries only when they are truly identical.
+/// Cache key. The size is stored in sixty fourths of a pixel so nearby sizes share entries only when they are truly identical.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct GlyphKey {
     font: u8,
@@ -70,14 +59,11 @@ struct CachedGlyph {
 
 pub struct FontSystem {
     fonts: Vec<Font>,
-    /// Maps a logical slot to an index in fonts. Both slots point at the same
-    /// face when only one file could be loaded.
+    /// Maps a logical slot to an index in fonts. Both slots point at the same face when only one file could be loaded.
     slots: [usize; 2],
     atlas: Atlas,
     raster: Rasterizer,
-    /// A None value marks a glyph without a bitmap, such as the space, or one
-    /// that could not be placed. It is cached so the failure is not retried
-    /// on every frame.
+    /// A None value marks a glyph without a bitmap, such as the space, or one that could not be placed. It is cached so the failure is not retried on every frame.
     cache: HashMap<GlyphKey, Option<CachedGlyph>>,
     /// Reused destination for the rasterizer output.
     scratch: Vec<u8>,
@@ -87,8 +73,7 @@ pub struct FontSystem {
     atlas_exhausted: bool,
 }
 
-/// Largest glyph bitmap accepted, in pixels per side. Guards against a
-/// corrupt outline that scales to an absurd box.
+/// Largest glyph bitmap accepted, in pixels per side. Guards against a corrupt outline that scales to an absurd box.
 const MAX_GLYPH_SIDE: usize = 512;
 
 impl FontSystem {
@@ -108,9 +93,7 @@ impl FontSystem {
             .map_err(|e| Error::font(format!("{}: {}", ui_file.display(), e)))?;
         fonts.push(Font::parse(ui_data)?);
 
-        // The monospaced face is optional; without it both slots share the
-        // interface face and decoded text loses its column alignment but the
-        // application still runs.
+        // The monospaced face is optional; without it both slots share the interface face and decoded text loses its column alignment but the application still runs.
         let mut slots = [0usize, 0usize];
         if let Some(mono_file) = system::find_font(mono_path, system::MONO_CANDIDATES) {
             match std::fs::read(&mono_file) {
@@ -129,8 +112,7 @@ impl FontSystem {
         }
 
         let atlas = Atlas::new(atlas_size, atlas_size);
-        // The full buffer is uploaded once so every texel starts at zero;
-        // later uploads only touch the rows that changed.
+        // The full buffer is uploaded once so every texel starts at zero; later uploads only touch the rows that changed.
         let texture = renderer.create_texture_r8(atlas_size, atlas_size, atlas.pixels(), true)?;
 
         crate::log_info!(
@@ -163,9 +145,7 @@ impl FontSystem {
         self.cache.len()
     }
 
-    /// Family name of the interface face, for the diagnostic block. A missing
-    /// name table leaves the parser reporting a placeholder rather than failing,
-    /// so this is never empty.
+    /// Family name of the interface face, for the diagnostic block. A missing name table leaves the parser reporting a placeholder rather than failing, so this is never empty.
     pub fn family_name(&self) -> &str {
         &self.fonts[self.slots[FontId::Ui as usize]].name
     }
@@ -197,16 +177,14 @@ impl FontSystem {
         self.metrics(id, px).line_height
     }
 
-    /// Baseline that centres one line of text vertically in a box.
-    /// Derived from top = y + (h - ascent - descent) / 2 and
-    /// baseline = top + ascent.
+    /// Baseline that centres one line of text vertically in a box. Derived from top = y + (h - ascent - descent) / 2 and baseline = top + ascent.
     pub fn baseline_centered(&self, id: FontId, px: f32, rect_y: f32, rect_h: f32) -> f32 {
         let m = self.metrics(id, px);
         (rect_y + (rect_h + m.ascent - m.descent) * 0.5).round()
     }
 
-    /// Advance width of a single line. Control characters are ignored, a tab
-    /// advances four spaces.
+    /// Advance width of a single line. Control characters are ignored, a tab advances four spaces.
+    /// Pair adjustments and advances use the same integer grid as draw_text. Measurement therefore describes the geometry that is emitted rather than a fractional ideal whose rounded glyph origins drift apart.
     pub fn measure(&self, text: &str, id: FontId, px: f32) -> f32 {
         let f = self.font(id);
         let scale = px / f.units_per_em;
@@ -219,22 +197,21 @@ impl FontSystem {
             }
             if ch == '\t' {
                 let space = f.glyph_index(' ');
-                x += f.advance(space) * scale * 4.0;
+                x += (f.advance(space) * scale).round() * 4.0;
                 previous = 0;
                 continue;
             }
             let glyph = f.glyph_index(ch);
             if previous != 0 {
-                x += f.kerning(previous, glyph) * scale;
+                x += (f.kerning(previous, glyph) * scale).round();
             }
-            x += f.advance(glyph) * scale;
+            x += (f.advance(glyph) * scale).round();
             previous = glyph;
         }
         x
     }
 
-    /// Longest prefix that fits into the given width, returned as a byte
-    /// offset so it can be used to slice the input directly.
+    /// Longest prefix that fits into the given width, returned as a byte offset so it can be used to slice the input directly.
     pub fn fit(&self, text: &str, id: FontId, px: f32, max_width: f32) -> usize {
         let f = self.font(id);
         let scale = px / f.units_per_em;
@@ -247,12 +224,12 @@ impl FontSystem {
             }
             let advance = if ch == '\t' {
                 previous = 0;
-                f.advance(f.glyph_index(' ')) * scale * 4.0
+                (f.advance(f.glyph_index(' ')) * scale).round() * 4.0
             } else {
                 let glyph = f.glyph_index(ch);
-                let kern = if previous != 0 { f.kerning(previous, glyph) * scale } else { 0.0 };
+                let kern = if previous != 0 { (f.kerning(previous, glyph) * scale).round() } else { 0.0 };
                 previous = glyph;
-                kern + f.advance(glyph) * scale
+                kern + (f.advance(glyph) * scale).round()
             };
             if x + advance > max_width {
                 return offset;
@@ -262,8 +239,7 @@ impl FontSystem {
         text.len()
     }
 
-    /// Emits one line of text with the baseline at the given y.
-    /// Returns the advance width actually consumed.
+    /// Emits one line of text with the baseline at the given y. Returns the advance width actually consumed.
     pub fn draw_text(
         &mut self,
         list: &mut DrawList,
@@ -286,8 +262,7 @@ impl FontSystem {
         let mut pen = x;
         let mut previous = 0u16;
 
-        // The character loop reads the font through an index rather than a
-        // reference because the cache lookup needs the whole system mutably.
+        // The character loop reads the font through an index rather than a reference because the cache lookup needs the whole system mutably.
         let chars: Vec<char> = text.chars().collect();
         for ch in chars {
             if ch == '\n' || ch == '\r' {
@@ -295,14 +270,14 @@ impl FontSystem {
             }
             if ch == '\t' {
                 let space = self.fonts[slot].glyph_index(' ');
-                pen += self.fonts[slot].advance(space) * scale * 4.0;
+                pen += (self.fonts[slot].advance(space) * scale).round() * 4.0;
                 previous = 0;
                 continue;
             }
 
             let glyph = self.fonts[slot].glyph_index(ch);
             if previous != 0 {
-                pen += self.fonts[slot].kerning(previous, glyph) * scale;
+                pen += (self.fonts[slot].kerning(previous, glyph) * scale).round();
             }
 
             let key = GlyphKey { font: slot as u8, glyph, size: size_key };
@@ -316,8 +291,7 @@ impl FontSystem {
             };
 
             if let Some(g) = entry {
-                // Both the pen and the bearings are snapped, so the quad lands
-                // on whole pixels and the atlas maps one to one.
+                // Both the pen and the bearings are snapped, so the quad lands on whole pixels and the atlas maps one to one.
                 let qx = (pen + g.bearing_x).round();
                 let qy = (baseline - g.bearing_y).round();
                 list.image(
@@ -330,7 +304,7 @@ impl FontSystem {
                 );
             }
 
-            pen += self.fonts[slot].advance(glyph) * scale;
+            pen += (self.fonts[slot].advance(glyph) * scale).round();
             previous = glyph;
         }
 
@@ -339,17 +313,14 @@ impl FontSystem {
 
     /// Rasterizes one glyph and places it in the atlas.
     fn build_glyph(&mut self, slot: usize, glyph: u16, px: f32) -> Option<CachedGlyph> {
-        // The outline is copied out so the font borrow ends before the
-        // rasterizer and the atlas are touched.
+        // The outline is copied out so the font borrow ends before the rasterizer and the atlas are touched.
         let (outline, scale) = {
             let f = &self.fonts[slot];
             let scale = px / f.units_per_em;
             (f.outline(glyph)?, scale)
         };
 
-        // Pixel aligned bounding box. One extra column and row of margin
-        // absorb the coverage that the edge routine deposits just past the
-        // right and bottom edges.
+        // Pixel aligned bounding box. One extra column and row of margin absorb the coverage that the edge routine deposits just past the right and bottom edges.
         let x0 = (outline.x_min * scale).floor();
         let y0 = (outline.y_min * scale).floor();
         let x1 = (outline.x_max * scale).ceil();
@@ -371,8 +342,7 @@ impl FontSystem {
         self.raster.fill(&outline, scale, x0, y1);
         self.raster.finish(&self.gamma, &mut self.scratch);
 
-        // One pixel of padding on the right and bottom keeps neighbouring
-        // glyphs from bleeding into each other under linear filtering.
+        // One pixel of padding on the right and bottom keeps neighbouring glyphs from bleeding into each other under linear filtering.
         let (ax, ay) = match self.atlas.insert(w as u32 + 1, h as u32 + 1) {
             Some(p) => p,
             None => {
@@ -401,10 +371,7 @@ impl FontSystem {
         })
     }
 
-    /// Pushes the rows changed since the last call to the GPU. Runs once per
-    /// frame; after the working set is cached it does nothing. The queued path
-    /// records the copy into the frame command buffer, so a new glyph costs no
-    /// stall.
+    /// Pushes the rows changed since the last call to the GPU. Runs once per frame; after the working set is cached it does nothing. The queued path records the copy into the frame command buffer, so a new glyph costs no stall.
     pub fn flush(&mut self, renderer: &mut Renderer) -> Result<()> {
         let texture = self.texture;
         let width = self.atlas.width;
@@ -415,9 +382,7 @@ impl FontSystem {
     }
 }
 
-/// Maps linear coverage to stored alpha. A gamma above one lifts the partial
-/// coverage values, which compensates for the perceived thinning of light
-/// glyphs on a dark background.
+/// Maps linear coverage to stored alpha. A gamma above one lifts the partial coverage values, which compensates for the perceived thinning of light glyphs on a dark background.
 fn build_gamma_table(gamma: f32) -> [u8; 256] {
     let inverse = 1.0 / gamma.clamp(0.5, 3.0);
     let mut table = [0u8; 256];

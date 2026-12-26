@@ -1,24 +1,12 @@
 //! Signal conditioning between the device and the decoders.
-//!
-//! Chain order: direct current removal, operator gain, level measurement,
-//! then the rate conversion, then automatic gain control. Measurement sits
-//! before the automatic gain so the meter reports the real line level rather
-//! than the level after the loop has flattened it.
+//! Chain order: direct current removal, operator gain, level measurement, then the rate conversion. The gain control defined here is applied by the monitor only, so the meter reads the line level.
 
 /// Corner of the offset blocker, in hertz.
-///
-/// Public because the display has to agree with it. A bin below this corner
-/// has been emptied by the blocker and no longer describes the band, so the
-/// spectrum has to cover the same range rather than draw the skirt of the
-/// removal as a permanent line at the tuning point.
-///
-/// Twenty hertz is low enough to leave the slowest keying envelope intact and
-/// high enough to settle in a few tens of milliseconds.
+/// Public: the spectrum covers the bins below this corner, which the blocker has emptied, instead of drawing the skirt of the removal as a line at the tuning point.
+/// Value: low enough to leave the slowest keying envelope intact, high enough to settle in a few tens of milliseconds.
 pub const DC_CORNER_HZ: f32 = 20.0;
 
-/// Single pole high pass that removes the direct current offset a sound card
-/// input carries. The transfer function is y = x - x1 + r * y1, which places a
-/// zero at direct current and a pole just inside it.
+/// Single pole high pass that removes the direct current offset a sound card input carries. The transfer function is y = x - x1 + r * y1, which places a zero at direct current and a pole just inside it.
 pub struct DcBlocker {
     r: f32,
     x1: f32,
@@ -36,10 +24,7 @@ impl DcBlocker {
     }
 
     /// Removes the offset from both channels.
-    ///
-    /// Two independent states, because the two channels have two independent
-    /// offsets: they come from two converter inputs and nothing ties them
-    /// together.
+    /// State: one per channel. The offsets come from two converter inputs and are unrelated.
     pub fn process_pairs(&mut self, buf: &mut [[f32; 2]]) {
         for pair in buf.iter_mut() {
             let x = pair[0];
@@ -67,8 +52,7 @@ impl DcBlocker {
 /// Peak and root mean square measurement over the blocks that pass through.
 pub struct Meter {
     peak: f32,
-    /// Decay applied to the held peak once per block, so a transient stays
-    /// visible for a moment instead of flashing for one frame.
+    /// Decay applied to the held peak once per block, so a transient stays visible for a moment instead of flashing for one frame.
     decay: f32,
     sum_squares: f64,
     count: u64,
@@ -81,11 +65,7 @@ impl Meter {
     }
 
     /// Measures the reduction of the pair.
-    ///
-    /// The reduction rather than one channel, because that is what the operator
-    /// sees on the display and in the decoders: a meter reading one channel
-    /// while the difference mode is in force would report a level nothing else
-    /// in the application is working with.
+    /// The reduction is the signal the display and the decoders read, so the meter reports the level of that signal.
     pub fn process_pairs(&mut self, buf: &[[f32; 2]], mode: crate::config::settings::ChannelMode) {
         if buf.is_empty() {
             return;
@@ -103,8 +83,7 @@ impl Meter {
         self.sum_squares += sum;
         self.count += buf.len() as u64;
 
-        // The averaging window is reset once it holds enough samples to be
-        // meaningful, which keeps the reading responsive without a filter.
+        // The averaging window is reset once it holds enough samples to be meaningful, which keeps the reading responsive without a filter.
         if self.count >= 1024 {
             self.last_rms = (self.sum_squares / self.count as f64).sqrt() as f32;
             self.sum_squares = 0.0;
@@ -128,10 +107,7 @@ impl Default for Meter {
 }
 
 /// Automatic gain control settings.
-///
-/// The loop is not part of the capture chain, see the note on Pipeline. It is
-/// kept for the monitor output, which feeds the operator headphones rather than
-/// the decoders and therefore wants a constant listening level.
+/// Used by the monitor output only. The capture chain has no gain loop, see the note on Pipeline.
 #[derive(Debug, Clone, Copy)]
 pub struct AgcConfig {
     pub enabled: bool,
@@ -141,10 +117,7 @@ pub struct AgcConfig {
 }
 
 /// Envelope following automatic gain control. Reserved for the monitor output.
-///
-/// The envelope rises with the attack coefficient and falls with the release
-/// coefficient, and the gain is the ratio of the target to the envelope. A
-/// separate ceiling stops the loop from amplifying pure noise during a pause.
+/// The envelope rises with the attack coefficient and falls with the release coefficient, and the gain is the ratio of the target to the envelope. A separate ceiling stops the loop from amplifying pure noise during a pause.
 #[allow(dead_code)]
 pub struct Agc {
     enabled: bool,
@@ -179,13 +152,11 @@ impl Agc {
             let coefficient = if level > self.envelope { self.attack } else { self.release };
             self.envelope += coefficient * (level - self.envelope);
 
-            // Below the floor the loop holds its gain instead of chasing the
-            // noise upwards.
+            // Below the floor the loop holds its gain instead of chasing the noise upwards.
             const FLOOR: f32 = 1e-5;
             if self.envelope > FLOOR {
                 let wanted = (self.target / self.envelope).min(self.max_gain);
-                // The gain itself is smoothed, otherwise a sample to sample
-                // correction would modulate the signal it is measuring.
+                // The gain itself is smoothed, otherwise a sample to sample correction would modulate the signal it is measuring.
                 self.gain += self.release * (wanted - self.gain);
             }
             *s *= self.gain;
@@ -219,15 +190,8 @@ impl Frontend {
     }
 
     /// Conditions both channels identically.
-    ///
-    /// Identically is the requirement, not a convenience. Image rejection in a
-    /// quadrature receiver is decided by how well the two paths match, so a
-    /// front end that treated them differently would introduce exactly the
-    /// imbalance the correction downstream exists to remove, and the correction
-    /// would then be fighting this stage rather than the hardware.
-    ///
-    /// The meter reads the reduction rather than one channel, because that is
-    /// the signal the operator is looking at everywhere else.
+    /// Identical treatment: image rejection of a quadrature pair depends on how well the two paths match, and a difference introduced here would add to the imbalance the correction downstream removes.
+    /// Meter: reads the reduction of the pair.
     pub fn process(&mut self, buf: &mut [[f32; 2]], mode: crate::config::settings::ChannelMode) {
         if let Some(dc) = self.dc.as_mut() {
             dc.process_pairs(buf);
@@ -253,8 +217,7 @@ pub fn db_to_linear(db: f32) -> f32 {
 }
 
 pub fn linear_to_db(v: f32) -> f32 {
-    // The floor keeps the logarithm finite for a silent buffer and matches the
-    // dynamic range of a sixteen bit input with room to spare.
+    // The floor keeps the logarithm finite for a silent buffer and matches the dynamic range of a sixteen bit input with room to spare.
     if v <= 1e-9 {
         -180.0
     } else {

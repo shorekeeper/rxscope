@@ -1,9 +1,5 @@
 //! Sample format conversion and channel selection.
-//!
-//! Capture buffers arrive as interleaved frames in whatever format the device
-//! negotiated. Everything downstream works on a single channel of f32 in the
-//! range minus one to plus one, so this is the only place that has to know
-//! about container sizes and integer scaling.
+//! Input: interleaved device frames in the negotiated format. Output: pairs of f32 in minus one to plus one. Container sizes and integer scaling are handled here and nowhere downstream.
 
 use crate::config::settings::ChannelMode;
 
@@ -44,16 +40,14 @@ pub struct Converter {
     pub format: SampleFormat,
     pub channels: usize,
     pub mode: ChannelMode,
-    /// Distance between two frames in bytes. Taken from the device format
-    /// rather than computed, because a driver may pad a frame.
+    /// Distance between two frames in bytes. Taken from the device format rather than computed, because a driver may pad a frame.
     pub frame_bytes: usize,
 }
 
 impl Converter {
     pub fn new(format: SampleFormat, channels: usize, frame_bytes: usize, mode: ChannelMode) -> Converter {
         let channels = channels.max(1);
-        // A frame must hold at least one sample per channel; a smaller stride
-        // would mean the format description is inconsistent.
+        // A frame must hold at least one sample per channel; a smaller stride would mean the format description is inconsistent.
         let minimum = channels * format.bytes();
         Converter {
             format,
@@ -64,16 +58,8 @@ impl Converter {
     }
 
     /// Appends the two channels as a pair, unreduced.
-    ///
-    /// Both are carried because a receiver fed quadrature needs them apart, and
-    /// which of the two arrangements is in force is decided far downstream. A
-    /// queue that carried the reduction would settle that question in the
-    /// capture thread, where the receiver settings are not known and where a
-    /// change would cost a stream restart.
-    ///
-    /// A mono device duplicates its single channel. That is not a quadrature
-    /// pair and cannot become one; the caller is told the channel count and
-    /// says so.
+    /// Pair: a quadrature input needs both channels, and whether the input is one is a receiver setting unknown to the capture thread.
+    /// Mono device: its one channel is written to both slots. channels() reports one in that case.
     pub fn to_pairs(&self, bytes: &[u8], frames: usize, out: &mut Vec<[f32; 2]>) {
         let available = bytes.len() / self.frame_bytes;
         let frames = frames.min(available);
@@ -87,13 +73,8 @@ impl Converter {
     }
 
     /// Reduces a pair to one channel.
-    ///
-    /// Applied wherever a mono view is wanted rather than once in the capture
-    /// thread, so the setting takes effect without a restart and so the
-    /// receiver path can decline the reduction entirely.
-    ///
-    /// The difference mode subtracts the channels, which cancels whatever is
-    /// common to both and suppresses hum picked up by the sound card wiring.
+    /// Applied by each consumer, so a change of the setting needs no stream restart and the receiver path can skip the reduction.
+    /// Difference: subtracts the channels, which cancels what is common to both, such as hum from the sound card wiring.
     #[inline]
     pub fn reduce(mode: ChannelMode, pair: [f32; 2]) -> f32 {
         match mode {
@@ -122,8 +103,7 @@ impl Converter {
                 v as f32 / 32768.0
             }
             SampleFormat::I24 => {
-                // Sign extension by shifting the value into the top of an i32
-                // and back down again.
+                // Sign extension by shifting the value into the top of an i32 and back down again.
                 let raw = (bytes[offset] as u32)
                     | ((bytes[offset + 1] as u32) << 8)
                     | ((bytes[offset + 2] as u32) << 16);

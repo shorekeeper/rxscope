@@ -1,28 +1,8 @@
 //! QOA encoder.
-//!
-//! Quite OK Audio: a lossy codec whose whole specification is a page long. It
-//! exists in this application for one purpose, which is sending a recording to
-//! somebody: it reaches a quarter of the uncompressed size with no dependency
-//! and no options, and its decoder is thirty lines in any language.
-//!
-//! It is deliberately not the archival format. The method is a least mean
-//! squares predictor followed by a three bit residual, and three bits of
-//! residual is where the error goes: on receiver audio the loss lands on the
-//! quietest part of the signal, which is exactly the part a second decoding
-//! pass would be trying to recover.
-//!
-//! ## Method
-//!
-//! Per channel a four tap predictor whose weights adapt to the signal. The
-//! residual is divided by one of sixteen scale factors, clamped to eight steps
-//! and stored in three bits. Twenty samples share one scale factor and pack
-//! into eight bytes; two hundred and fifty six such slices make a frame, and a
-//! frame restates the predictor state so a decoder can start anywhere.
-//!
-//! The encoder tries all sixteen scale factors per slice and keeps the one with
-//! the least squared error, which is what makes the result track a signal whose
-//! level changes. The search abandons a candidate as soon as it is worse than
-//! the best so far, so the cost is far below sixteen passes.
+//! Quite OK Audio: a lossy codec whose whole specification is a page long. It exists in this application for one purpose, which is sending a recording to somebody: it reaches a quarter of the uncompressed size with no dependency and no options, and its decoder is thirty lines in any language.
+//! It is deliberately not the archival format. The method is a least mean squares predictor followed by a three bit residual, and three bits of residual is where the error goes: on receiver audio the loss lands on the quietest part of the signal, which is exactly the part a second decoding pass would be trying to recover.
+//! Method: Per channel a four tap predictor whose weights adapt to the signal. The residual is divided by one of sixteen scale factors, clamped to eight steps and stored in three bits. Twenty samples share one scale factor and pack into eight bytes; two hundred and fifty six such slices make a frame, and a frame restates the predictor state so a decoder can start anywhere.
+//! The encoder tries all sixteen scale factors per slice and keeps the one with the least squared error, which is what makes the result track a signal whose level changes. The search abandons a candidate as soon as it is worse than the best so far, so the cost is far below sixteen passes.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -35,15 +15,12 @@ const SLICES_PER_FRAME: usize = 256;
 const FRAME_LEN: usize = SLICE_LEN * SLICES_PER_FRAME;
 const LMS_LEN: usize = 4;
 
-/// Scale factors. The step between two of them is roughly a third of an octave,
-/// which is fine enough that the search almost always finds one within a
-/// fraction of a decibel of ideal.
+/// Scale factors. The step between two of them is roughly a third of an octave, which is fine enough that the search almost always finds one within a fraction of a decibel of ideal.
 const SCALEFACTOR: [i32; 16] = [
     1, 7, 21, 45, 84, 138, 211, 304, 421, 562, 731, 928, 1157, 1419, 1715, 2048,
 ];
 
-/// Reciprocals of the scale factors in sixteen bit fixed point, so the division
-/// in the inner loop is a multiply and a shift.
+/// Reciprocals of the scale factors in sixteen bit fixed point, so the division in the inner loop is a multiply and a shift.
 const RECIPROCAL: [i32; 16] = [
     65536, 9363, 3121, 1457, 781, 475, 311, 216, 156, 117, 90, 71, 57, 47, 39, 32,
 ];
@@ -80,11 +57,7 @@ struct Lms {
 
 impl Lms {
     /// Initial weights are not nought.
-    ///
-    /// A predictor starting from nought predicts silence, so the first frame of
-    /// every recording would be coded at full residual. The pair below is the
-    /// two tap difference the format specifies, which predicts a smooth signal
-    /// immediately and lets the adaptation take over from there.
+    /// A predictor starting from nought predicts silence, so the first frame of every recording would be coded at full residual. The pair below is the two tap difference the format specifies, which predicts a smooth signal immediately and lets the adaptation take over from there.
     fn new() -> Lms {
         Lms {
             history: [0; LMS_LEN],
@@ -115,10 +88,7 @@ impl Lms {
 }
 
 /// Divides a residual by a scale factor, rounding away from nought.
-///
-/// Rounding away rather than to nearest is what the format specifies, and it
-/// matters: rounding towards nought biases the reconstruction low and the
-/// predictor then chases the bias.
+/// Rounding away rather than to nearest is what the format specifies, and it matters: rounding towards nought biases the reconstruction low and the predictor then chases the bias.
 #[inline]
 fn divide(v: i32, scalefactor: usize) -> i32 {
     let reciprocal = RECIPROCAL[scalefactor];
@@ -137,18 +107,14 @@ pub struct Writer {
     channels: usize,
     lms: [Lms; 2],
     /// Scale factor the previous slice chose, per channel.
-    ///
-    /// The search starts from it because the level of a signal changes slowly,
-    /// so the previous choice is usually within a step or two of the next and
-    /// the early abandon then triggers on the first few candidates.
+    /// The search starts from it because the level of a signal changes slowly, so the previous choice is usually within a step or two of the next and the early abandon then triggers on the first few candidates.
     previous: [usize; 2],
     /// Frames waiting for a whole coding frame.
     pending: Vec<[f32; 2]>,
     /// Integer lanes, reused per frame.
     lanes: [Vec<i32>; 2],
     frames: u64,
-    /// Whether the header has been written. The header carries the total sample
-    /// count, which is not known until the end, so it is patched on close.
+    /// Whether the header has been written. The header carries the total sample count, which is not known until the end, so it is patched on close.
     started: bool,
 }
 
@@ -237,8 +203,7 @@ impl Writer {
                 let mut best_sf = self.previous[c];
 
                 for offset in 0..16usize {
-                    // Starting from the previous choice makes the early abandon
-                    // fire on the first candidates rather than the last.
+                    // Starting from the previous choice makes the early abandon fire on the first candidates rather than the last.
                     let sf = (offset + self.previous[c]) % 16;
                     let mut lms = self.lms[c];
                     let mut packed: u64 = sf as u64;
@@ -270,10 +235,7 @@ impl Writer {
                     }
                 }
 
-                // A short final slice is left aligned, so a decoder reading a
-                // full slice finds the samples where it expects them and the
-                // trailing codes decode to whatever; the sample count in the
-                // header is what bounds the output.
+                // A short final slice is left aligned, so a decoder reading a full slice finds the samples where it expects them and the trailing codes decode to whatever; the sample count in the header is what bounds the output.
                 let short = SLICE_LEN - samples.len();
                 best_slice <<= short * 3;
 
@@ -289,10 +251,7 @@ impl Writer {
     }
 
     /// Patches the sample count and flushes.
-    ///
-    /// The count is per channel, which is what the container states, and it is
-    /// what a decoder uses to stop rather than the file length: the last frame
-    /// is padded to a whole slice.
+    /// The count is per channel, which is what the container states, and it is what a decoder uses to stop rather than the file length: the last frame is padded to a whole slice.
     pub fn finish(mut self) -> Result<u64> {
         self.flush_frame()?;
         let frames = self.frames;

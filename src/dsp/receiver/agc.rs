@@ -1,41 +1,14 @@
 //! Gain control with hang, and the squelch.
-//!
-//! ## Why hang is not an optional refinement
-//!
-//! A loop with only an attack and a release raises its gain during every pause,
-//! because a pause looks exactly like a signal that has faded. On a keyed
-//! transmission the pauses are the majority of the time, so the gain spends most
-//! of it climbing towards whatever the noise reaches, and each new element
-//! arrives at full amplification and is clipped before the attack can act.
-//!
-//! Hang holds the gain where the signal left it for a fixed period. Inside that
-//! period a pause costs nothing; past it the release takes over and the loop
-//! recovers for a station that really has gone. The period therefore has to
-//! exceed the longest pause worth ignoring, which for speech is a fraction of a
-//! second and for keying is the gap between words.
-//!
-//! ## Why this loop is not in the decoder path
-//!
-//! Everything above describes exactly the case a keying detector must not have.
-//! At twenty words per minute a dash is a hundred and eighty milliseconds and a
-//! gap sixty, which is the range of any usable attack and release pair, so the
-//! loop flattens the very envelope the detector measures. The decoder path has
-//! no gain control at all and this one lives after the detector, where the only
-//! consumer is an ear.
+//! Hang: a loop with attack and release only raises its gain during every pause. On keying the gain then climbs toward the noise between elements, and each new element arrives at full gain and clips before the attack acts.
+//! Hang period: the gain is held for this long after the envelope stops rising, then the release applies. It has to exceed the longest pause to be ignored: a fraction of a second for speech, the gap between words for keying.
+//! Placement: after the detector, on the listening path only. The attack and release times overlap the element lengths of keying, so the loop flattens the envelope a keying detector measures; the decoder path has no gain control.
 
 /// Ceiling on the gain.
-///
-/// Without one the loop amplifies silence until the noise reaches the target,
-/// which is audible as a rush that swells whenever the band goes quiet. Sixty
-/// decibels covers the range between a strong local station and one at the noise
-/// floor.
+/// Without it the loop raises the noise of a quiet band to the target level. Sixty decibels covers the range between a strong local station and one at the noise floor.
 const MAX_GAIN_DB: f32 = 60.0;
 
 /// Level below which the loop stops tracking altogether.
-///
-/// Distinct from the ceiling above. The ceiling bounds how far the gain may
-/// climb; this decides when there is nothing worth climbing towards, and holds
-/// the loop rather than letting it wind up against the limit.
+/// Below it the gain is held where it is, so the loop does not wind up against the ceiling on an empty input.
 const FLOOR: f32 = 1e-6;
 
 pub struct Agc {
@@ -86,8 +59,7 @@ impl Agc {
         self.target = 10.0f32.powf(target_db.clamp(-60.0, 0.0) / 20.0);
     }
 
-    /// Gain currently applied, in decibels. Reads as how much of the range the
-    /// loop is using, which is what says whether the input level is sensible.
+    /// Gain currently applied, in decibels. Reads as how much of the range the loop is using, which is what says whether the input level is sensible.
     pub fn gain_db(&self) -> f32 {
         20.0 * self.gain.max(1e-9).log10()
     }
@@ -106,8 +78,7 @@ impl Agc {
         let level = x.abs();
 
         if level > self.envelope {
-            // Rising: the attack follows and the hang timer is reloaded, so a
-            // pause is measured from the last thing that was actually there.
+            // Rising: the attack follows and the hang timer is reloaded, so a pause is measured from the last thing that was actually there.
             self.envelope += self.attack * (level - self.envelope);
             self.hang_left = self.hang_samples;
         } else if self.hang_left > 0 {
@@ -118,25 +89,17 @@ impl Agc {
 
         if self.envelope > FLOOR {
             let wanted = (self.target / self.envelope).min(self.max_gain);
-            // The gain itself is smoothed with the release coefficient. Applying
-            // the ratio directly would modulate the signal at the sample rate,
-            // which is distortion rather than gain control.
+            // The gain itself is smoothed with the release coefficient. Applying the ratio directly would modulate the signal at the sample rate, which is distortion rather than gain control.
             self.gain += self.release * (wanted - self.gain);
         }
 
-        // Clipped rather than wrapped: an overload has to sound like an
-        // overload, and a wrap sounds like noise arriving from nowhere.
+        // Clipped rather than wrapped: an overload has to sound like an overload, and a wrap sounds like noise arriving from nowhere.
         (x * self.gain).clamp(-1.0, 1.0)
     }
 }
 
 /// Squelch.
-///
-/// Judged on the level before the gain control, because after it every signal
-/// reads at the target and there is nothing left to threshold. Opening and
-/// closing at different levels is what stops a signal sitting on the threshold
-/// from chattering, and the release is slower than the attack so a gap inside a
-/// transmission does not close the gate.
+/// Measured ahead of the gain control, where levels still differ. Opens and closes at two levels, so a signal on the threshold does not chatter; the release is slower than the attack, so a gap inside a transmission does not close the gate.
 pub struct Squelch {
     enabled: bool,
     threshold: f32,
@@ -156,17 +119,14 @@ impl Squelch {
         Squelch {
             enabled: false,
             threshold: 1e-4,
-            // Three decibels between the two thresholds. Enough to cover the
-            // variation of a steady signal, small enough that a weak one is not
-            // held shut once it has been heard.
+            // Three decibels between the two thresholds. Enough to cover the variation of a steady signal, small enough that a weak one is not held shut once it has been heard.
             hysteresis: 10.0f32.powf(-3.0 / 20.0),
             open: false,
             envelope: 0.0,
             attack: coefficient(2.0, fs),
             release: coefficient(150.0, fs),
             ramp: 0.0,
-            // Five milliseconds from shut to open. Below that the transition is
-            // a click; above it the start of a transmission is clipped.
+            // Five milliseconds from shut to open. Below that the transition is a click; above it the start of a transmission is clipped.
             step: 1.0 / (0.005 * fs).max(1.0),
         }
     }

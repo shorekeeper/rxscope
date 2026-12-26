@@ -1,54 +1,28 @@
 //! Widget system.
-//!
-//! The interface is declared every frame into a node arena, solved by the
-//! flexbox engine and then drawn. State that cannot be derived from the
-//! declaration, such as which control has focus, whether a group is folded, how
-//! far a list is scrolled or where a slider was grabbed, lives in a retained map
-//! keyed by widget identity.
-//!
-//! Hit testing uses the rectangle a widget occupied on the previous frame.
-//! The alternative, solving the layout before interaction, would need two
-//! layout passes per frame for no visible gain: a rectangle only changes when
-//! the window is resized, and one frame of lag on a click is not perceptible.
-//! The column widths are carried across frames for the same reason and with
-//! the same justification.
-//!
-//! Identity is a hash of the widget key mixed with the enclosing scope, so the
-//! same key may appear in several panels without colliding. The key is a stable
-//! identifier and never the displayed text: were the two the same, changing
-//! language would reset focus, folding and scroll position across the interface.
-//!
-//! Two things are drawn outside the tree because the layout model has no
-//! absolute positioning: the open combo list and the diagnostic overlay. Both
-//! are anchored to a rectangle that is already known when they are drawn.
-//!
-//! ## Width the wording needs
-//!
-//! Nothing in the layout model can grow a fixed width container to fit its
-//! content, and the side panel is exactly that: its width is an operator
-//! decision carried across sessions. So the panel is measured instead. Every
-//! labelled row records the width of its caption and of its numeric readout,
-//! and the widest row of the frame is published as a demand the application
-//! uses as the floor of the panel width.
-//!
-//! That is the only arrangement that survives a translation. A ceiling stated
-//! in logical units is a bet on one wording, and the wording is what changes.
+//! The interface is declared every frame into a node arena, solved by the flexbox engine and then drawn. State that cannot be derived from the declaration, such as which control has focus, whether a group is folded, how far a list is scrolled or where a slider was grabbed, lives in a retained map keyed by widget identity.
+//! Hit testing uses the rectangle a widget occupied on the previous frame. The alternative, solving the layout before interaction, would need two layout passes per frame for no visible gain: a rectangle only changes when the window is resized, and one frame of lag on a click is not perceptible. The column widths are carried across frames for the same reason and with the same justification.
+//! Identity is a hash of the widget key mixed with the enclosing scope, so the same key may appear in several panels without colliding. The key is a stable identifier and never the displayed text: were the two the same, changing language would reset focus, folding and scroll position across the interface.
+//! Two things are drawn outside the tree because the layout model has no absolute positioning: the open combo list and the diagnostic overlay. Both are anchored to a rectangle that is already known when they are drawn.
+//! Width the wording needs: Nothing in the layout model can grow a fixed width container to fit its content, and the side panel is exactly that: its width is an operator decision carried across sessions. So the panel is measured instead. Every labelled row records the width of its caption and of its numeric readout, and the widest row of the frame is published as a demand the application uses as the floor of the panel width.
+//! That is the only arrangement that survives a translation. A ceiling stated in logical units is a bet on one wording, and the wording is what changes.
 
 pub mod input;
 pub mod layout;
 pub mod theme;
+pub mod undo;
 pub mod widgets;
 
 use std::collections::HashMap;
 
 use crate::font::{FontId, FontSystem};
 use crate::i18n::Catalog;
-use crate::platform::{CursorKind, Key, Modifiers, MouseButton};
+use crate::platform::{Clipboard, CursorKind, Key, Modifiers, MouseButton};
 use crate::render::{Color, DrawList, Rect};
 
 use input::InputState;
 use layout::{LayoutNode, Style};
 use theme::Theme;
+use undo::UndoLog;
 
 /// Text placement inside the node rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,10 +36,35 @@ pub enum TextAlign {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
     Normal,
+    /// Cell of a segmented grid: an opaque flat fill and no border. The grid draws the lines between cells; a selected cell carries an accent bar at its bottom edge.
+    Cell,
     /// Tab strip entry.
     Tab,
     /// Flat entry without a border, used inside dense rows.
     Flat,
+    /// Entry of a vertical list of pages: as wide as the list, with its caption at the leading edge and a bar beside it while selected.
+    Nav,
+}
+
+/// Mark drawn on an icon button.
+/// A vocabulary for callers: a mark no panel draws is kept, so the set stays the one the drawing pass knows.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    /// Two crossed strokes: remove.
+    Close,
+    /// A plus: add.
+    Add,
+    /// An eye: the object is shown.
+    Eye,
+    /// A struck out eye: the object is hidden.
+    EyeOff,
+    Play,
+    Pause,
+    /// Three bars: a handle that moves a row.
+    Grip,
+    /// Two overlapping sheets: copy.
+    Copy,
 }
 
 /// Command carried by a window chrome button.
@@ -84,11 +83,7 @@ pub struct Drag {
     pub x: f32,
     pub y: f32,
     /// True only on the frame the drag began.
-    ///
-    /// A gesture that grabs something has to decide what it grabbed at the
-    /// moment of the press and hold that decision for the rest of the drag.
-    /// Recomputing it per frame lets the target change underneath the pointer,
-    /// which is what turns a grab into a jump.
+    /// A gesture that grabs something has to decide what it grabbed at the moment of the press and hold that decision for the rest of the drag. Recomputing it per frame lets the target change underneath the pointer, which is what turns a grab into a jump.
     pub started: bool,
     /// Modifiers as of the press, held for the whole gesture.
     pub mods: Modifiers,
@@ -104,9 +99,7 @@ pub struct Probe {
     pub left: bool,
     pub right: bool,
     /// True while the right button is held, press edge or not.
-    ///
-    /// Held apart from the edge because a repeat is a property of the hold and a
-    /// step is a property of the press, and one field cannot say both.
+    /// Held apart from the edge because a repeat is a property of the hold and a step is a property of the press, and one field cannot say both.
     pub right_down: bool,
 }
 
@@ -130,33 +123,35 @@ struct Span {
 enum Item {
     None,
     Frame { fill: Color, border: Color, border_px: f32 },
-    /// Title strip. A collapsible header is also a click target, so it owns an
-    /// identity and reports its folded state.
+    /// Title strip. A collapsible header is also a click target, so it owns an identity and reports its folded state.
     Header { text: Span, id: u64, collapsible: bool, open: bool, active: bool },
     /// Numeric cell of a slider.
-    ///
-    /// Its own item rather than a label, because it has to carry an identity: a
-    /// cell that can be typed into has to be hit tested, and a label records no
-    /// rectangle.
-    Value { text: Span, id: u64, editing: bool, cursor: usize, enabled: bool },
+    /// Its own item rather than a label, because it has to carry an identity: a cell that can be typed into has to be hit tested, and a label records no rectangle.
+    /// `select` is the other end of the selection and `scroll` the distance in pixels the text is moved to the left while the cell is typed into.
+    Value { text: Span, id: u64, editing: bool, cursor: usize, select: usize, scroll: f32, enabled: bool },
     Label { text: Span, color: Color, font: FontId, size: f32, align: TextAlign },
-    Button { text: Span, id: u64, kind: ButtonKind, selected: bool, enabled: bool },
-    /// Selection bar of a tab strip. Carries its animated geometry, so the
-    /// drawing pass needs no access to the retained map, and is drawn after the
-    /// children rather than before them.
+    /// `glow` is the eased share of the hover highlight, nought at rest, captured at declaration like every other animation phase.
+    Button { text: Span, id: u64, kind: ButtonKind, selected: bool, glow: f32, enabled: bool },
+    /// Selection bar of a tab strip. Carries its animated geometry, so the drawing pass needs no access to the retained map, and is drawn after the children rather than before them.
     TabBar { id: u64, x: f32, w: f32 },
+    /// Selection mark of a vertical page list, as an offset from the top of the list and a height. Animated and drawn as the bar of a tab strip is: after the children, whose fills span their whole entries.
+    NavBar { id: u64, y: f32, h: f32 },
     Checkbox { text: Span, id: u64, checked: bool, enabled: bool },
-    /// Sliding switch. The animation phase is captured at declaration time so
-    /// the drawing pass needs no access to the retained map.
+    /// Sliding switch. The animation phase is captured at declaration time so the drawing pass needs no access to the retained map.
     Toggle { id: u64, on: bool, anim: f32, enabled: bool },
     SliderTrack { id: u64, fraction: f32, enabled: bool },
     Combo { text: Span, id: u64, open: bool, anim: f32, enabled: bool },
-    TextEdit { text: Span, id: u64, cursor: usize, enabled: bool },
+    /// `select` is the other end of the selection, equal to `cursor` when nothing is selected. `scroll` is the distance in pixels the text is moved to the left. `hint` is drawn faint while the text is empty.
+    TextEdit { text: Span, hint: Span, id: u64, cursor: usize, select: usize, scroll: f32, enabled: bool },
     Splitter { id: u64, vertical: bool },
     Separator { vertical: bool },
     /// Draggable region of the caption strip. Draws nothing.
     Caption { id: u64 },
     WindowChrome { id: u64, kind: WindowButton },
+    /// Borderless button that carries a drawn mark instead of a caption.
+    Icon { id: u64, icon: Icon, enabled: bool },
+    /// Colour sample that opens a palette; `open` is true while it does.
+    Swatch { id: u64, color: Color, open: bool, enabled: bool },
     /// Reserved area drawn by the application after the widget pass.
     Custom { tag: u32 },
 }
@@ -171,15 +166,11 @@ struct Retained {
     cursor: usize,
     /// Open combo list or unfolded group.
     open: bool,
-    /// False until the widget has been seen once, so a group can default to
-    /// unfolded and a switch can start at its final phase without the caller
-    /// having to seed the map.
+    /// False until the widget has been seen once, so a group can default to unfolded and a switch can start at its final phase without the caller having to seed the map.
     seen: bool,
     /// Animation phase, zero to one.
     anim: f32,
-    /// Value a slider held when it was grabbed, and the pointer position at
-    /// that moment. Dragging is relative to these rather than absolute, which
-    /// is what keeps a control stable when its own geometry moves underneath it.
+    /// Value a slider held when it was grabbed, and the pointer position at that moment. Dragging is relative to these rather than absolute, which is what keeps a control stable when its own geometry moves underneath it.
     grab: f32,
     grab_x: f32,
     /// Value units per pixel of pointer travel, frozen at grab time.
@@ -188,13 +179,12 @@ struct Retained {
     bar_x: f32,
     bar_w: f32,
     /// Time the widget was last declared.
-    ///
-    /// A list dismissed by a click animates out over the following frames, which
-    /// needs the phase to survive the close. A list abandoned because the panel
-    /// holding it stopped being declared must not: the phase would sit where it
-    /// stopped and flash a half open list on the frame the panel returns. The two
-    /// are told apart by whether the widget was declared recently.
+    /// A list dismissed by a click animates out over the following frames, which needs the phase to survive the close. A list abandoned because the panel holding it stopped being declared must not: the phase would sit where it stopped and flash a half open list on the frame the panel returns. The two are told apart by whether the widget was declared recently.
     last_seen: f32,
+    /// A scrolling container is to land on the end of its content when the frame ends. Held as a request rather than applied to the offset at once, because the extent of the content is only known after the layout pass.
+    pin_end: bool,
+    /// End of a text selection opposite the caret, in bytes. Equal to the caret when nothing is selected. A caret beyond the end of its buffer means "at the end, nothing selected" and overrides this value.
+    select_from: usize,
 }
 
 impl Default for Retained {
@@ -212,19 +202,14 @@ impl Default for Retained {
             bar_x: 0.0,
             bar_w: 0.0,
             last_seen: 0.0,
+            pin_end: false,
+            select_from: 0,
         }
     }
 }
 
 /// Widths of the two aligned columns of one group.
-///
-/// Every labelled row in a group has to share both boundaries, otherwise the
-/// controls between them form a ragged edge on the left and the numbers form
-/// one on the right. Neither width can be known while the first row is being
-/// declared, so both are measured over a frame and used on the next one.
-/// Growth is applied at once so a newly unfolded group is correct immediately;
-/// shrinking waits for the end of the frame, which is what stops a column from
-/// oscillating when a row is alternately declared and skipped.
+/// Every labelled row in a group has to share both boundaries, otherwise the controls between them form a ragged edge on the left and the numbers form one on the right. Neither width can be known while the first row is being declared, so both are measured over a frame and used on the next one. Growth is applied at once so a newly unfolded group is correct immediately; shrinking waits for the end of the frame, which is what stops a column from oscillating when a row is alternately declared and skipped.
 #[derive(Debug, Clone, Copy, Default)]
 struct Columns {
     label_published: f32,
@@ -234,18 +219,33 @@ struct Columns {
 }
 
 /// Combo box list, drawn on top of the tree.
-///
-/// Present while the list is open and while it is still revealing or hiding, so
-/// the closing frames have something to draw. The flag is what separates the
-/// two: a closing list is visible and is not modal, because a click that
-/// dismissed it must not be eaten for the duration of the animation.
+/// Present while the list is open and while it is still revealing or hiding, so the closing frames have something to draw. The flag is what separates the two: a closing list is visible and is not modal, because a click that dismissed it must not be eaten for the duration of the animation.
 struct Popup {
     owner: u64,
     items: Vec<Span>,
+    /// Cells of a palette. Empty for a list of texts, which `items` holds.
+    colors: Vec<Color>,
     selected: usize,
     open: bool,
     /// Reveal, nought to one, already eased.
     anim: f32,
+}
+
+/// Cells in one row of a palette. The widget that reads a press and the drawing pass both lay the cells out by it.
+const PALETTE_COLUMNS: usize = 6;
+
+/// Floating panel declared in the current frame.
+/// A panel holds widgets, so it cannot be painted like a list. It is a tree of its own beside the tree of the root: its nodes are declared in the same arena, solved after the main tree against the button the panel hangs under, and drawn in the top layer. While it is open it is modal.
+#[derive(Debug, Clone, Copy)]
+struct Float {
+    /// Identity of the button the panel belongs to.
+    owner: u64,
+    /// Node of that button; the panel is placed against its rectangle.
+    anchor: usize,
+    /// Root node of the panel.
+    node: usize,
+    /// Row width in force outside the panel, restored behind it.
+    field_px: f32,
 }
 
 pub struct Ui {
@@ -277,35 +277,29 @@ pub struct Ui {
     /// True while the focused widget consumes character input.
     focus_is_text: bool,
     /// Focusable identities of the previous frame, in declaration order.
-    ///
-    /// Declaration order is reading order, so the traversal follows the panel
-    /// down the way an operator reads it. Held across one frame for the reason the
-    /// hit test rectangles are: a second layout pass per frame would buy nothing
-    /// anybody can perceive.
+    /// Declaration order is reading order, so the traversal follows the panel down the way an operator reads it. Held across one frame for the reason the hit test rectangles are: a second layout pass per frame would buy nothing anybody can perceive.
     focus_order: Vec<u64>,
-    /// Nesting depth of the enabling scopes, counted whether or not they
-    /// disable anything.
+    /// Nesting depth of the enabling scopes, counted whether or not they disable anything.
     scope_depth: u32,
     /// Depth the innermost live disabling scope was opened at, if any.
     disabled_from: Option<u32>,
 
     popup: Option<Popup>,
     /// Full popup geometry from the previous frame.
-    ///
-    /// The row arithmetic is measured from it rather than from what is on screen:
-    /// a list revealing upwards moves its top edge every frame, and an index
-    /// computed from a moving origin names a different row each time.
+    /// The row arithmetic is measured from it rather than from what is on screen: a list revealing upwards moves its top edge every frame, and an index computed from a moving origin names a different row each time.
     popup_rect: Rect,
     /// Part of it actually drawn.
-    ///
-    /// The containment test uses this, so a press on a row that has not appeared
-    /// yet falls outside the list and dismisses it rather than selecting
-    /// something the operator has not seen.
+    /// The containment test uses this, so a press on a row that has not appeared yet falls outside the list and dismisses it rather than selecting something the operator has not seen.
     popup_visible: Rect,
     /// Identity of the control that owns the open list.
     popup_owner: u64,
-    /// Application drawn area that captured a drag, with the button that owns
-    /// it. Held across frames because a drag outlives the press that started it.
+    /// Floating panel of the frame being declared, and whether the widgets declared now belong to it.
+    float: Option<Float>,
+    in_float: bool,
+    /// Button and rectangle of the panel that was open when the previous frame ended; nought and empty when none was.
+    float_owner: u64,
+    float_rect: Rect,
+    /// Application drawn area that captured a drag, with the button that owns it. Held across frames because a drag outlives the press that started it.
     drag_owner: Option<(u32, MouseButton)>,
     /// True on the frame the current custom drag began.
     drag_started: bool,
@@ -314,28 +308,20 @@ pub struct Ui {
     /// Diagnostic lines, drawn over everything when not empty.
     overlay: Vec<String>,
     /// Cell being typed into, and what has been typed.
-    ///
-    /// One at a time by construction: opening a second cell commits the first, so
-    /// a pair could never both be live. Held apart from the retained map because
-    /// it is the only piece of widget state that is a string, and giving every
-    /// widget one would allocate a few hundred of them per session for nothing.
+    /// One at a time by construction: opening a second cell commits the first, so a pair could never both be live. Held apart from the retained map because it is the only piece of widget state that is a string, and giving every widget one would allocate a few hundred of them per session for nothing.
     edit: Option<(u64, String)>,
+    /// Undo steps of the editable line that was edited last.
+    undo: UndoLog,
     /// Node holding the header of the group being declared.
-    ///
-    /// Recorded so a section can mark itself active after its own header exists.
-    /// The alternative is a flag passed into the header, which every section
-    /// would have to compute before it knows what it contains.
+    /// Recorded so a section can mark itself active after its own header exists. The alternative is a flag passed into the header, which every section would have to compute before it knows what it contains.
     last_header: usize,
 
     /// Width one settings row has for its label, its control and its value.
-    ///
-    /// Pushed in by the application before the declaration, because the panel
-    /// width is an operator decision the widget system does not own.
+    /// Pushed in by the application before the declaration, because the panel width is an operator decision the widget system does not own.
     field_px: f32,
     /// Widest row of the previous frame, label column plus value column.
     demand: f32,
-    /// Scratch for the wrapped hint lines, so a panel of a few dozen hints does
-    /// not allocate per frame.
+    /// Scratch for the wrapped hint lines, so a panel of a few dozen hints does not allocate per frame.
     hint_text: String,
     wrap: Vec<(usize, usize)>,
 
@@ -343,11 +329,12 @@ pub struct Ui {
     ui_px: f32,
     mono_px: f32,
     time: f32,
-    /// Seconds since the previous frame, derived from the time stamp so the
-    /// caller does not have to pass both.
+    /// Seconds since the previous frame, derived from the time stamp so the caller does not have to pass both.
     dt: f32,
     cursor: CursorKind,
     viewport: Rect,
+    /// Absent until the application attaches one; copy and paste then do nothing.
+    clipboard: Option<Clipboard>,
 }
 
 impl Ui {
@@ -378,11 +365,16 @@ impl Ui {
             popup_rect: Rect::default(),
             popup_visible: Rect::default(),
             popup_owner: 0,
+            float: None,
+            in_float: false,
+            float_owner: 0,
+            float_rect: Rect::default(),
             drag_owner: None,
             drag_started: false,
             drag_mods: Modifiers::default(),
             overlay: Vec::new(),
             edit: None,
+            undo: UndoLog::new(),
             last_header: usize::MAX,
             field_px: 0.0,
             demand: 0.0,
@@ -395,15 +387,14 @@ impl Ui {
             dt: 0.0,
             cursor: CursorKind::Arrow,
             viewport: Rect::default(),
+            clipboard: None,
         }
     }
 
     /// Replaces the translation catalogue. Safe at any point between frames.
     pub fn set_catalog(&mut self, catalog: Catalog) {
         self.catalog = catalog;
-        // Column widths were measured from the previous wording and would hold a
-        // stale boundary for one frame; discarding them costs one frame of
-        // ragged layout instead.
+        // Column widths were measured from the previous wording and would hold a stale boundary for one frame; discarding them costs one frame of ragged layout instead.
         self.columns.clear();
     }
 
@@ -411,8 +402,7 @@ impl Ui {
         self.catalog.language()
     }
 
-    /// Resolves a key for display. An unknown key returns itself, which is what
-    /// lets a run time string be passed through unchanged.
+    /// Resolves a key for display. An unknown key returns itself, which is what lets a run time string be passed through unchanged.
     pub fn tr<'a>(&'a self, key: &'a str) -> &'a str {
         self.catalog.get(key)
     }
@@ -422,18 +412,13 @@ impl Ui {
     }
 
     /// True while a text field has focus, so global shortcuts stay quiet.
-    ///
-    /// Character input only. A focused slider does not consume a digit, so the
-    /// shortcuts that select a tab stay reachable while one is being adjusted.
+    /// Character input only. A focused slider does not consume a digit, so the shortcuts that select a tab stay reachable while one is being adjusted.
     pub fn wants_keyboard(&self) -> bool {
         self.focus != 0 && self.focus_is_text
     }
 
     /// True while any widget holds focus.
-    ///
-    /// Asked by the shell about space and enter, which a focused control operates
-    /// whether or not it holds text. Held apart from the predicate above because
-    /// the two answer different questions and one field cannot say both.
+    /// Asked by the shell about space and enter, which a focused control operates whether or not it holds text. Held apart from the predicate above because the two answer different questions and one field cannot say both.
     pub fn wants_activation(&self) -> bool {
         self.focus != 0
     }
@@ -444,10 +429,7 @@ impl Ui {
     }
 
     /// True while the window holds keyboard focus.
-    ///
-    /// Read by the application to colour the window edge. With the system
-    /// caption gone that edge is the only thing left that states which window
-    /// is active, and an operator with two receivers open needs it stated.
+    /// Read by the application to colour the window edge. With the system caption gone that edge is the only thing left that states which window is active, and an operator with two receivers open needs it stated.
     pub fn window_focused(&self) -> bool {
         self.input.window_focused
     }
@@ -484,17 +466,26 @@ impl Ui {
         self.overlay = lines;
     }
 
+    /// Gives the interface a clipboard. Editable lines use it for cut, copy and paste, and the application reaches it through the two methods below.
+    pub fn attach_clipboard(&mut self, clipboard: Clipboard) {
+        self.clipboard = Some(clipboard);
+    }
+
+    /// Text on the clipboard, when there is one and a clipboard is attached.
+    pub fn clipboard_text(&self) -> Option<String> {
+        self.clipboard.and_then(|clipboard| clipboard.text())
+    }
+
+    /// Puts a text on the clipboard. Returns false when it was not stored.
+    pub fn set_clipboard_text(&self, text: &str) -> bool {
+        self.clipboard.is_some_and(|clipboard| clipboard.set_text(text))
+    }
+
     // ------------------------------------------------------- panel geometry
 
     /// Everything a settings row loses to the chrome around it, in pixels.
-    ///
-    /// Derived from the same metrics the containers are built from rather than
-    /// stated as a constant, so a change to the density does not leave the
-    /// measurement describing a layout that no longer exists.
-    ///
-    /// The scroll indicator overlays the right edge and the container reserves
-    /// the larger of the margin and the indicator, not their sum, which is why
-    /// the two sides are not symmetric here.
+    /// Derived from the same metrics the containers are built from rather than stated as a constant, so a change to the density does not leave the measurement describing a layout that no longer exists.
+    /// The scroll indicator overlays the right edge and the container reserves the larger of the margin and the indicator, not their sum, which is why the two sides are not symmetric here.
     fn panel_chrome(&self) -> f32 {
         let inset = self.m(self.theme.panel_inset) * 2.0;
         let margin = self.m(self.theme.panel_margin);
@@ -505,15 +496,10 @@ impl Ui {
     }
 
     /// States how wide the side panel is, in logical units.
-    ///
-    /// Called before the declaration. Without it the column ceilings would be
-    /// computed against a guess, and a narrow panel would keep a label column
-    /// that leaves the control no room.
+    /// Called before the declaration. Without it the column ceilings would be computed against a guess, and a narrow panel would keep a label column that leaves the control no room.
     pub fn set_panel_width(&mut self, logical: f32) {
         let px = self.m(logical) - self.panel_chrome();
-        // A floor rather than a clamp against the request: a panel narrower than
-        // this cannot hold a row at all, and reporting a negative width would
-        // invert every ceiling derived from it.
+        // A floor rather than a clamp against the request: a panel narrower than this cannot hold a row at all, and reporting a negative width would invert every ceiling derived from it.
         self.field_px = px.max(self.m(80.0));
     }
 
@@ -527,13 +513,8 @@ impl Ui {
     }
 
     /// Panel width the current wording needs, in logical units.
-    ///
-    /// Measured on the previous frame, which is the same lag the hit test
-    /// rectangles carry and for the same reason: a second layout pass per frame
-    /// would buy nothing an operator can perceive.
-    ///
-    /// Zero before anything has been declared, so the caller falls back to its
-    /// own floor rather than collapsing the panel.
+    /// Measured on the previous frame, which is the same lag the hit test rectangles carry and for the same reason: a second layout pass per frame would buy nothing an operator can perceive.
+    /// Zero before anything has been declared, so the caller falls back to its own floor rather than collapsing the panel.
     pub fn panel_demand(&self) -> f32 {
         if self.demand <= 0.0 {
             return 0.0;
@@ -546,11 +527,7 @@ impl Ui {
     }
 
     /// Drops whatever the pointer was doing.
-    ///
-    /// Needed after an action that hands the pointer to the system, such as a
-    /// window move: the modal loop consumes the release, so without this the
-    /// held state would survive into the next frame and a widget would see a
-    /// press that has already ended.
+    /// Needed after an action that hands the pointer to the system, such as a window move: the modal loop consumes the release, so without this the held state would survive into the next frame and a widget would see a press that has already ended.
     pub fn release_pointer(&mut self) {
         self.input.consume_left();
         self.active = 0;
@@ -570,9 +547,7 @@ impl Ui {
         self.scope_depth = 0;
         self.disabled_from = None;
 
-        // Before the declaration, so a move that lands this frame is drawn with
-        // the outline in its new place rather than one frame behind it. Reads the
-        // order of the previous frame, which is then discarded.
+        // Before the declaration, so a move that lands this frame is drawn with the outline in its new place rather than one frame behind it. Reads the order of the previous frame, which is then discarded.
         self.advance_focus();
         self.focus_order.clear();
 
@@ -583,9 +558,10 @@ impl Ui {
         self.scopes.clear();
         self.scroll_nodes.clear();
         self.popup = None;
+        self.float = None;
+        self.in_float = false;
         self.overlay.clear();
-        // The index refers to a node list that has just been cleared. The buffer
-        // beside it is not reset: a cell being typed into survives the frame.
+        // The index refers to a node list that has just been cleared. The buffer beside it is not reset: a cell being typed into survives the frame.
         self.last_header = usize::MAX;
 
         // The root fills the viewport and stacks its children vertically.
@@ -610,6 +586,29 @@ impl Ui {
 
         layout::solve(&mut self.nodes, self.root, self.viewport);
 
+        // The floating panel is solved on its own, against the button it hangs under as the layout above has just placed it.
+        match self.float {
+            Some(float) => {
+                let (anchor, viewport) = (self.nodes[float.anchor].rect, self.viewport);
+                layout::solve_detached(&mut self.nodes, float.node, |size| {
+                    let (w, h) = (size[0].min(viewport.w), size[1].min(viewport.h));
+                    // Under the button where there is room, above it otherwise.
+                    let under = anchor.bottom();
+                    let y = if under + h > viewport.bottom() { (anchor.y - h).max(viewport.y) } else { under };
+                    let x = anchor.x.min(viewport.right() - w).max(viewport.x);
+                    Rect::new(x, y, w, h)
+                });
+                (self.float_owner, self.float_rect) = (float.owner, self.nodes[float.node].rect);
+            }
+            None => {
+                // A panel whose button was not declared in this frame is closed: it would otherwise be open, and modal, the moment its button returns.
+                if let Some(slot) = self.retained.get_mut(&self.float_owner) {
+                    slot.open = false;
+                }
+                (self.float_owner, self.float_rect) = (0, Rect::default());
+            }
+        }
+
         // Interactive rectangles for the next frame.
         self.rects.clear();
         for i in 0..self.nodes.len() {
@@ -620,26 +619,20 @@ impl Ui {
             }
         }
 
-        // Scroll extents, clamped so a shrinking list cannot leave the view
-        // parked past the end of its content.
+        // Scroll extents, clamped so a shrinking list cannot leave the view parked past the end of its content.
         for &(node, id) in &self.scroll_nodes {
             let view = self.nodes[node].rect.h;
             let content = self.nodes[node].content_main;
             let entry = self.retained.entry(id).or_default();
             entry.content = content;
             let max = (content - view).max(0.0);
-            entry.scroll = entry.scroll.clamp(0.0, max);
+            let pinned = std::mem::take(&mut entry.pin_end);
+            entry.scroll = if pinned { max } else { entry.scroll.clamp(0.0, max) };
             self.rects.insert(id, self.nodes[node].rect);
         }
 
-        // Columns. Publishing at the end rather than on demand is what makes
-        // shrinking wait a frame. An entry that saw nothing belongs to a scope
-        // that is no longer declared and is dropped so the map stays bounded.
-        //
-        // The widest row of any group is published as the panel demand. The
-        // pending values are the measured text rather than the laid out column,
-        // so the demand does not depend on the width it is about to influence
-        // and the two cannot oscillate.
+        // Columns. Publishing at the end rather than on demand is what makes shrinking wait a frame. An entry that saw nothing belongs to a scope that is no longer declared and is dropped so the map stays bounded.
+        // The widest row of any group is published as the panel demand. The pending values are the measured text rather than the laid out column, so the demand does not depend on the width it is about to influence and the two cannot oscillate.
         let mut demand = 0.0f32;
         self.columns.retain(|_, column| {
             let row = column.label_pending + column.value_pending;
@@ -661,9 +654,7 @@ impl Ui {
             }
         }
 
-        // A widget that stopped being declared, because its group was folded or
-        // its tab left, cannot be seen and cannot be reached. Keeping the focus on
-        // it would send every key to nothing.
+        // A widget that stopped being declared, because its group was folded or its tab left, cannot be seen and cannot be reached. Keeping the focus on it would send every key to nothing.
         if self.focus != 0 && !self.focus_order.contains(&self.focus) {
             self.focus = 0;
             self.focus_is_text = false;
@@ -678,6 +669,7 @@ impl Ui {
             Item::Value { id, .. } => *id,
             Item::Button { id, .. } => *id,
             Item::TabBar { id, .. } => *id,
+            Item::NavBar { id, .. } => *id,
             Item::Checkbox { id, .. } => *id,
             Item::Toggle { id, .. } => *id,
             Item::SliderTrack { id, .. } => *id,
@@ -686,6 +678,8 @@ impl Ui {
             Item::Splitter { id, .. } => *id,
             Item::Caption { id } => *id,
             Item::WindowChrome { id, .. } => *id,
+            Item::Icon { id, .. } => *id,
+            Item::Swatch { id, .. } => *id,
             _ => 0,
         }
     }
@@ -697,7 +691,7 @@ impl Ui {
 
     /// Pointer position over an application drawn area, normalized.
     pub fn custom_hover(&self, tag: u32) -> Option<(f32, f32)> {
-        if self.popup_owner != 0 || !self.input.inside {
+        if self.modal() || !self.input.inside {
             return None;
         }
         let rect = self.customs.iter().find(|&&(t, _)| t == tag).map(|&(_, r)| r)?;
@@ -724,8 +718,7 @@ impl Ui {
         Some((x, y))
     }
 
-    /// Pointer position inside an application drawn area while a button is
-    /// held, normalized to the rectangle.
+    /// Pointer position inside an application drawn area while a button is held, normalized to the rectangle.
     pub fn custom_drag(&mut self, tag: u32, button: MouseButton) -> Option<Drag> {
         if let Some((owner_tag, owner_button)) = self.drag_owner {
             if owner_tag != tag || owner_button != button {
@@ -745,7 +738,7 @@ impl Ui {
             }
             std::mem::take(&mut self.drag_started)
         } else {
-            if self.popup_owner != 0 || !self.input.button_pressed(button) {
+            if self.modal() || !self.input.button_pressed(button) {
                 return None;
             }
             if !self.input.inside || !rect.contains(self.input.mouse.0, self.input.mouse.1) {
@@ -764,7 +757,7 @@ impl Ui {
 
     /// Wheel movement over an application drawn area.
     pub fn custom_wheel(&mut self, tag: u32) -> Option<(f32, f32)> {
-        if self.popup_owner != 0 || !self.input.inside || self.input.wheel == 0.0 {
+        if self.modal() || !self.input.inside || self.input.wheel == 0.0 {
             return None;
         }
         let rect = self.customs.iter().find(|&&(t, _)| t == tag).map(|&(_, r)| r)?;
@@ -779,7 +772,7 @@ impl Ui {
 
     /// Reads the pointer over a rectangle the application owns.
     pub fn probe(&mut self, rect: Rect) -> Option<Probe> {
-        if self.popup_owner != 0 || !self.input.inside || rect.is_empty() {
+        if self.modal() || !self.input.inside || rect.is_empty() {
             return None;
         }
         if !rect.contains(self.input.mouse.0, self.input.mouse.1) {
@@ -857,11 +850,7 @@ impl Ui {
     }
 
     /// Width the label column of a settings row is laid out at.
-    ///
-    /// The ceiling is a share of the row and never leaves the control less than
-    /// its own floor. A long caption therefore narrows the track rather than
-    /// erasing it, and the panel widens on the next frame to cover what the
-    /// share could not.
+    /// The ceiling is a share of the row and never leaves the control less than its own floor. A long caption therefore narrows the track rather than erasing it, and the panel widens on the next frame to cover what the share could not.
     fn label_column_width(&mut self, measured: f32) -> f32 {
         let available = self.field_width();
         let floor = self.m(self.theme.label_min);
@@ -964,23 +953,18 @@ impl Ui {
     // ---------------------------------------------------------- interaction
 
     /// Records a widget as a stop in the traversal.
-    ///
-    /// Called during declaration whatever the switch says, because the order is
-    /// what tells a later pass whether the focused widget still exists. Only the
-    /// traversal itself is optional; a stale focus is a defect in either case.
-    ///
-    /// A disabled widget is not a stop. A control that refuses input is a place
-    /// the operator has to press past for nothing.
+    /// Called during declaration whatever the switch says, because the order is what tells a later pass whether the focused widget still exists. Only the traversal itself is optional; a stale focus is a defect in either case.
+    /// A disabled widget is not a stop. A control that refuses input is a place the operator has to press past for nothing.
     fn register_focusable(&mut self, id: u64) {
-        if self.enabled() {
+        // While a floating panel is open the traversal stays with its button and what it holds.
+        let reachable = self.float_owner == 0 || self.in_float || id == self.float_owner;
+        if self.enabled() && reachable {
             self.focus_order.push(id);
         }
     }
 
     /// Moves the focus on a tab press.
-    ///
-    /// Nothing happens while a list is open: a list is modal, so a move would put
-    /// the focus behind something that owns every press.
+    /// Nothing happens while a list is open: a list is modal, so a move would put the focus behind something that owns every press.
     fn advance_focus(&mut self) {
         if !self.theme.keyboard_focus || self.focus_order.is_empty() || self.popup_owner != 0 {
             return;
@@ -1009,15 +993,21 @@ impl Ui {
             }
         };
         self.focus = self.focus_order[next as usize];
-        // The widget states this for itself when it is declared, a few lines from
-        // now. Cleared here so a move away from a text field does not leave the
-        // shortcuts suppressed.
+        // The widget states this for itself when it is declared, a few lines from now. Cleared here so a move away from a text field does not leave the shortcuts suppressed.
         self.focus_is_text = false;
     }
 
     /// True when the pointer is available to the given widget.
     fn pointer_free(&self, id: u64) -> bool {
-        self.popup_owner == 0 || id == self.popup_owner
+        // No list is open or the widget owns it, and no floating panel is open or the widget is its button or is declared inside it.
+        let list = self.popup_owner == 0 || id == self.popup_owner;
+        let panel = self.float_owner == 0 || self.in_float || id == self.float_owner;
+        list && panel
+    }
+
+    /// True while a list or a floating panel is open. Application drawn areas take no input then.
+    fn modal(&self) -> bool {
+        self.popup_owner != 0 || self.float_owner != 0
     }
 
     fn hovered(&self, id: u64, rect: Rect) -> bool {
@@ -1032,16 +1022,8 @@ impl Ui {
         self.rects.get(&id).copied().unwrap_or_default()
     }
 
-    /// Press and release cycle on one widget. The click only counts when the
-    /// release lands inside, which is the standard cancel gesture.
-    ///
-    /// A widget that holds nothing takes no focus and clears whatever held it.
-    /// The two are one statement: focus exists to route character input and to
-    /// say which control an accent outline belongs to, and a button that was
-    /// pressed answers neither question. Keeping it would leave the outline
-    /// behind after the press, which reads as a control still waiting for
-    /// something; clearing it is what stops typing from continuing into a field
-    /// the operator has just clicked away from.
+    /// Press and release cycle on one widget. The click only counts when the release lands inside, which is the standard cancel gesture.
+    /// A widget that holds nothing takes no focus and clears whatever held it. The two are one statement: focus exists to route character input and to say which control an accent outline belongs to, and a button that was pressed answers neither question. Keeping it would leave the outline behind after the press, which reads as a control still waiting for something; clearing it is what stops typing from continuing into a field the operator has just clicked away from.
     fn clicked(&mut self, id: u64, cursor: CursorKind, takes_focus: bool) -> bool {
         let rect = self.prev_rect(id);
         let hovered = self.hovered(id, rect);
@@ -1078,14 +1060,8 @@ impl Ui {
     }
 
     /// Advances an animation phase toward its target and returns the eased value.
-    ///
-    /// The stored phase is linear and the curve is applied on the way out, which
-    /// is what makes one curve serve both directions: read against a phase that
-    /// is falling, a curve that is fast at the start becomes one that is slow at
-    /// the start, which is the correct pair for an appearance and a dismissal.
-    ///
-    /// Stepped by the stated duration rather than approached exponentially, so
-    /// the duration means what it says and the phase reaches its target exactly.
+    /// The stored phase is linear and the curve is applied on the way out, which is what makes one curve serve both directions: read against a phase that is falling, a curve that is fast at the start becomes one that is slow at the start, which is the correct pair for an appearance and a dismissal.
+    /// Stepped by the stated duration rather than approached exponentially, so the duration means what it says and the phase reaches its target exactly.
     fn animate(&mut self, id: u64, target: f32) -> f32 {
         let curve = self.theme.anim_curve;
         let step = if self.theme.animate {
@@ -1107,6 +1083,13 @@ impl Ui {
 
     // -------------------------------------------------------------- drawing
 
+    /// Eased share of the hover and press highlight of a clickable box.
+    /// Called after the press cycle of the widget ran in the same frame, which is what decides whether the pointer is on it.
+    fn highlight(&mut self, id: u64) -> f32 {
+        let lit = self.enabled() && (self.hot == id || self.active == id);
+        self.animate(id, if lit { 1.0 } else { 0.0 })
+    }
+
     /// Draws the widget tree.
     pub fn draw_tree(&mut self, fonts: &mut FontSystem, list: &mut DrawList) {
         let nodes = std::mem::take(&mut self.nodes);
@@ -1124,24 +1107,32 @@ impl Ui {
     pub fn draw_top(&mut self, fonts: &mut FontSystem, list: &mut DrawList) {
         let strings = std::mem::take(&mut self.strings);
 
+        // The floating panel is a tree and is drawn as the main one is. A list opened inside it comes after it and so lies above it. No shade is drawn under the panel: what it configures is the picture behind it.
+        if let Some(float) = self.float {
+            let nodes = std::mem::take(&mut self.nodes);
+            let items = std::mem::take(&mut self.items);
+            self.draw_node(&nodes, &items, &strings, float.node, fonts, list);
+            self.nodes = nodes;
+            self.items = items;
+        }
+
         let popup = self.popup.take();
         match popup {
             Some(p) => {
                 let anchor = self.rects.get(&p.owner).copied().unwrap_or_default();
-                // Faded in by the same phase that reveals the list, so the
-                // statement of modality arrives with the thing that is modal.
-                // Over everything including the data areas, because the list
-                // really does take every press.
+                // Faded in by the same phase that reveals the list, so the statement of modality arrives with the thing that is modal. Over everything including the data areas, because the list really does take every press.
                 if self.theme.popup_shade > 0.001 {
                     let alpha = self.theme.popup_shade * p.anim.clamp(0.0, 1.0);
                     if alpha > 0.002 {
                         list.fill_rect(self.viewport, self.theme.background.with_alpha(alpha));
                     }
                 }
-                let (full, visible) = self.draw_popup(&p, &strings, anchor, fonts, list);
-                // A list on its way out is drawn and is not modal. Holding the
-                // pointer for it would make the very click that dismissed it
-                // unusable for the duration of the animation.
+                let (full, visible) = if p.colors.is_empty() {
+                    self.draw_popup(&p, &strings, anchor, fonts, list)
+                } else {
+                    self.draw_palette(&p, anchor, list)
+                };
+                // A list on its way out is drawn and is not modal. Holding the pointer for it would make the very click that dismissed it unusable for the duration of the animation.
                 if p.open {
                     self.popup_owner = p.owner;
                     self.popup_rect = full;
@@ -1202,8 +1193,7 @@ impl Ui {
 
                 let mut text_x = r.x + self.m(t.padding);
                 if collapsible {
-                    // Fold marker: a chevron pointing down when the group is
-                    // open, to the right when it is folded.
+                    // Fold marker: a chevron pointing down when the group is open, to the right when it is folded.
                     let cx = r.x + self.m(t.padding) + self.m(3.0);
                     let cy = r.y + r.h * 0.5;
                     let a = self.m(3.0);
@@ -1232,10 +1222,7 @@ impl Ui {
                 );
                 list.pop_clip();
 
-                // A dot at the trailing end rather than a stripe at the leading
-                // one, which is where the decorative group marker already sits: a
-                // statement about the contents and a statement about the frame
-                // have to be distinguishable.
+                // A dot at the trailing end rather than a stripe at the leading one, which is where the decorative group marker already sits: a statement about the contents and a statement about the frame have to be distinguishable.
                 if active {
                     let d = self.line(4.0);
                     let x = (r.right() - self.m(t.padding) - d).round();
@@ -1262,14 +1249,11 @@ impl Ui {
                 }
             }
 
-            Item::Value { text, id, editing, cursor, enabled } => {
+            Item::Value { text, id, editing, cursor, select, scroll, enabled } => {
                 let s = Self::span_text(strings, text);
                 let baseline = fonts.baseline_centered(FontId::Mono, self.ui_px, r.y, r.h);
                 if editing {
-                    // The same geometry the number occupied, so the field appears
-                    // in place and nothing on the row moves. A cell that jumped
-                    // would take the caret out from under the pointer that had
-                    // just been aimed at it.
+                    // The same geometry the number occupied, so the field appears in place and nothing on the row moves. A cell that jumped would take the caret out from under the pointer that had just been aimed at it.
                     list.fill_rect(r, t.surface_dark);
                     list.stroke_rect(r, border, t.accent);
                     let pad = self.m(t.padding * 0.5);
@@ -1282,8 +1266,8 @@ impl Ui {
                     list.push_clip(clip);
                     let caret = cursor.min(s.len());
                     let caret_x = fonts.measure(&s[..caret], FontId::Mono, self.ui_px);
-                    let shift = (caret_x - (clip.w - self.m(4.0))).max(0.0);
-                    let x = (clip.x - shift).round();
+                    let x = (clip.x - scroll).round();
+                    self.draw_selection(fonts, list, r, x, s, caret, select);
                     fonts.draw_text(list, x, baseline, s, FontId::Mono, self.ui_px, t.text);
                     if ((self.time * 2.0) as i64) % 2 == 0 {
                         list.vline(
@@ -1305,12 +1289,12 @@ impl Ui {
                     } else {
                         t.text
                     };
-                    let x = (r.right() - w).round();
+                    // A number wider than its cell keeps its leading digits, which carry the magnitude.
+                    let x = (r.right() - w).round().max(r.x);
+                    list.push_clip(r);
                     fonts.draw_text(list, x, baseline, s, FontId::Mono, self.ui_px, color);
-                    // A hairline under the number, so a cell that accepts typing
-                    // says so before it is double clicked. Nothing moves and no
-                    // box appears, which is what keeps the row reading as a
-                    // readout rather than as a field.
+                    list.pop_clip();
+                    // A hairline under the number, so a cell that accepts typing says so before it is double clicked. Nothing moves and no box appears, which is what keeps the row reading as a readout rather than as a field.
                     if hot {
                         list.hline(
                             x,
@@ -1323,7 +1307,7 @@ impl Ui {
                 }
             }
 
-            Item::Button { text, id, kind, selected, enabled } => {
+            Item::Button { text, id, kind, selected, glow, enabled } => {
                 let hot = enabled && self.hot == id;
                 let held = enabled && self.active == id;
                 let (fill, bc) = match kind {
@@ -1332,26 +1316,27 @@ impl Ui {
                             t.control_disabled
                         } else if held {
                             t.control_active
-                        } else if hot {
-                            t.control_hover
                         } else {
-                            t.control
+                            // Fades between rest and hover; a press above is stated at once, because it answers an action.
+                            t.control.lerp(t.control_hover, glow)
                         };
+                        // A button that holds a panel open is marked as a control with an open list is.
                         let edge = if !enabled {
                             t.border
-                        } else if hot || held {
+                        } else if selected {
+                            t.accent
+                        } else if held {
                             t.hover_border()
                         } else {
-                            t.border_strong
+                            // The weak border at rest: a row of buttons then reads as a row of surfaces, not of outlines.
+                            t.border.lerp(t.hover_border(), glow)
                         };
                         (fill, edge)
                     }
                     ButtonKind::Tab => {
                         if t.tab_underline {
-                            // One mark states the selection: the bar below.
-                            // The surface stays flat so the strip reads as a
-                            // row of labels rather than as a row of boxes.
-                            let fill = if hot { t.control_hover } else { Color::TRANSPARENT };
+                            // One mark states the selection: the bar below. The surface stays flat so the strip reads as a row of labels rather than as a row of boxes.
+                            let fill = t.control_hover.with_alpha(glow);
                             (fill, Color::TRANSPARENT)
                         } else {
                             let fill = if selected {
@@ -1365,23 +1350,59 @@ impl Ui {
                             (fill, edge)
                         }
                     }
+                    ButtonKind::Nav => {
+                        let fill = if selected {
+                            t.control_hover
+                        } else if hot {
+                            t.control
+                        } else {
+                            Color::TRANSPARENT
+                        };
+                        (fill, Color::TRANSPARENT)
+                    }
+                    ButtonKind::Cell => {
+                        let rest = if enabled { t.control } else { t.control_disabled };
+                        let fill = if selected {
+                            t.control_active
+                        } else if held {
+                            t.control_hover
+                        } else {
+                            rest.lerp(t.control_hover, glow)
+                        };
+                        (fill, Color::TRANSPARENT)
+                    }
                     ButtonKind::Flat => {
-                        let fill = if hot { t.control_hover } else { Color::TRANSPARENT };
+                        let fill = t.control_hover.with_alpha(glow);
                         (fill, Color::TRANSPARENT)
                     }
                 };
+                // A bordered button has its corners cut by one border width, which takes the hard box out of a row of them. The fill is a cross of two rectangles and the edge four lines between the cuts. The other kinds are flat and stay square.
+                let cut = if kind == ButtonKind::Normal { border } else { 0.0 };
                 if fill.0[3] > 0 {
-                    list.fill_rect(r, fill);
+                    if cut > 0.0 {
+                        list.fill_rect(Rect::new(r.x + cut, r.y, r.w - cut * 2.0, r.h), fill);
+                        list.fill_rect(Rect::new(r.x, r.y + cut, r.w, r.h - cut * 2.0), fill);
+                    } else {
+                        list.fill_rect(r, fill);
+                    }
                 }
                 if bc.0[3] > 0 {
-                    list.stroke_rect(r, border, bc);
+                    if cut > 0.0 {
+                        let (across, down) = (r.w - cut * 2.0, r.h - cut * 2.0);
+                        list.fill_rect(Rect::new(r.x + cut, r.y, across, border), bc);
+                        list.fill_rect(Rect::new(r.x + cut, r.bottom() - border, across, border), bc);
+                        list.fill_rect(Rect::new(r.x, r.y + cut, border, down), bc);
+                        list.fill_rect(Rect::new(r.right() - border, r.y + cut, border, down), bc);
+                    } else {
+                        list.stroke_rect(r, border, bc);
+                    }
                 }
 
-                if kind == ButtonKind::Tab && selected && t.tab_underline {
-                    list.fill_rect(
-                        Rect::new(r.x, r.bottom() - border * 2.0, r.w, border * 2.0),
-                        t.accent,
-                    );
+                // The mark of the selection belongs to the strip or the list the entry stands in, which slides one mark between the entries.
+
+                if kind == ButtonKind::Cell && selected {
+                    let bar = self.line(2.0);
+                    list.fill_rect(Rect::new(r.x, r.bottom() - bar, r.w, bar), t.accent);
                 }
 
                 let s = Self::span_text(strings, text);
@@ -1389,17 +1410,16 @@ impl Ui {
                 let baseline = fonts.baseline_centered(FontId::Ui, self.ui_px, r.y, r.h);
                 let color = if !enabled {
                     t.text_disabled
-                } else if selected || hot || held {
+                } else if selected || held || kind == ButtonKind::Normal {
+                    // A bordered button is a command and reads at full strength at rest; its fill carries the hover.
                     t.text
                 } else {
-                    t.text_dim
+                    // A flat entry brightens with the pointer, by the phase its fill fades in with.
+                    t.text_dim.lerp(t.text, glow)
                 };
                 list.push_clip(r);
                 if w > r.w + 0.5 {
-                    // A caption that no longer fits is elided rather than
-                    // centred past the edges: a tab strip narrowed by a long
-                    // translation would otherwise show the middle of every
-                    // word and the start of none.
+                    // A caption that no longer fits is elided rather than centred past the edges: a tab strip narrowed by a long translation would otherwise show the middle of every word and the start of none.
                     Self::draw_elided(
                         fonts,
                         list,
@@ -1414,7 +1434,7 @@ impl Ui {
                 } else {
                     fonts.draw_text(
                         list,
-                        (r.x + (r.w - w) * 0.5).round(),
+                        (if kind == ButtonKind::Nav { r.x + self.m(t.padding * 2.0) } else { r.x + (r.w - w) * 0.5 }).round(),
                         baseline,
                         s,
                         FontId::Ui,
@@ -1476,9 +1496,7 @@ impl Ui {
                 let th = self.m(t.toggle_height);
                 let track = Rect::new(r.x, (r.y + (r.h - th) * 0.5).round(), tw, th);
 
-                // The track carries the state as a colour and the knob carries
-                // it as a position, so the switch reads correctly both at a
-                // glance and for an operator who cannot separate the two hues.
+                // The track carries the state as a colour and the knob carries it as a position, so the switch reads correctly both at a glance and for an operator who cannot separate the two hues.
                 let on_fill = if enabled { t.accent.with_alpha(0.30) } else { t.border };
                 let base = if enabled { t.surface_dark } else { t.control_disabled };
                 let fill = base.lerp(on_fill, anim);
@@ -1600,16 +1618,13 @@ impl Ui {
                 } else {
                     t.text_dim
                 };
-                // Turned over by the same phase that reveals the list, so the
-                // mark and the geometry state one thing rather than two. Halfway
-                // through it is a flat line, which reads as a clean pass rather
-                // than as a shape being crushed.
+                // Turned over by the same phase that reveals the list, so the mark and the geometry state one thing rather than two. Halfway through it is a flat line, which reads as a clean pass rather than as a shape being crushed.
                 let s = 1.0 - 2.0 * anim.clamp(0.0, 1.0);
                 list.line(cx - a, cy - a * 0.5 * s, cx, cy + a * 0.5 * s, th, arrow);
                 list.line(cx, cy + a * 0.5 * s, cx + a, cy - a * 0.5 * s, th, arrow);
             }
 
-            Item::TextEdit { text, id, cursor, enabled } => {
+            Item::TextEdit { text, hint, id, cursor, select, scroll, enabled } => {
                 let focused = enabled && self.focus == id;
                 let hot = enabled && self.hot == id;
                 list.fill_rect(r, if enabled { t.surface_dark } else { t.control_disabled });
@@ -1634,10 +1649,18 @@ impl Ui {
                 let baseline = fonts.baseline_centered(FontId::Mono, self.ui_px, r.y, r.h);
                 let caret = cursor.min(s.len());
                 let caret_x = fonts.measure(&s[..caret], FontId::Mono, self.ui_px);
-                let shift = (caret_x - (clip.w - self.m(4.0))).max(0.0);
-                let x = (clip.x - shift).round();
+                let x = (clip.x - scroll).round();
+                // A selection is a statement about where typing goes, so a field that does not receive typing shows none.
+                if focused {
+                    self.draw_selection(fonts, list, r, x, s, caret, select);
+                }
                 let color = if enabled { t.text } else { t.text_disabled };
                 fonts.draw_text(list, x, baseline, s, FontId::Mono, self.ui_px, color);
+                // An empty line shows what it stands for.
+                if s.is_empty() {
+                    let hint = Self::span_text(strings, hint);
+                    fonts.draw_text(list, x, baseline, hint, FontId::Mono, self.ui_px, t.text_faint);
+                }
 
                 if focused && ((self.time * 2.0) as i64) % 2 == 0 {
                     let cx = (x + caret_x).round();
@@ -1664,9 +1687,7 @@ impl Ui {
                     t.border
                 };
                 if t.splitter_grip {
-                    // Three short marks read as a handle at a glance, which a
-                    // continuous line does not: a line is indistinguishable
-                    // from a separator that happens to sit there.
+                    // Three short marks read as a handle at a glance, which a continuous line does not: a line is indistinguishable from a separator that happens to sit there.
                     let th = self.line(1.0);
                     let step = self.m(4.0);
                     let len = self.m(10.0);
@@ -1704,6 +1725,44 @@ impl Ui {
             Item::Caption { .. } => {}
 
             Item::TabBar { .. } => {}
+
+            Item::NavBar { .. } => {}
+
+            Item::Icon { id, icon, enabled } => {
+                let hot = enabled && self.hot == id;
+                let held = enabled && self.active == id;
+                if hot || held {
+                    list.fill_rect(r, if held { t.control_active } else { t.control_hover });
+                }
+                let color = if !enabled {
+                    t.text_disabled
+                } else if hot || held {
+                    t.text
+                } else {
+                    t.text_dim
+                };
+                self.draw_icon(list, r, icon, color);
+            }
+
+            Item::Swatch { id, color, open, enabled } => {
+                let hot = enabled && self.hot == id;
+                let side = self.m(t.checkbox).min(r.w).min(r.h);
+                let sample = Rect::new(
+                    (r.x + (r.w - side) * 0.5).round(),
+                    (r.y + (r.h - side) * 0.5).round(),
+                    side,
+                    side,
+                );
+                list.fill_rect(sample, if enabled { color } else { t.control_disabled });
+                let edge = if open {
+                    t.accent
+                } else if hot {
+                    t.hover_border()
+                } else {
+                    t.border_strong
+                };
+                list.stroke_rect(sample, border, edge);
+            }
 
             Item::WindowChrome { id, kind } => {
                 let hot = self.hot == id;
@@ -1750,15 +1809,9 @@ impl Ui {
             Item::Custom { .. } => {}
         }
 
-        // Focus outline. One mark, one colour, the same on every control: a
-        // focus indicator that differs per widget is not an indicator, it is a
-        // decoration that happens to correlate with focus.
+        // Focus outline. One mark, one colour, the same on every control: a focus indicator that differs per widget is not an indicator, it is a decoration that happens to correlate with focus.
         if t.focus_ring && self.focus != 0 {
-            // A button and a group header are included because the traversal
-            // reaches them, and a focus nobody can see is a focus nobody can use.
-            // The text field and the numeric cell are absent: both already carry
-            // an accent border while they hold focus, and a second mark on top of
-            // it would say the same thing twice.
+            // A button and a group header are included because the traversal reaches them, and a focus nobody can see is a focus nobody can use. The text field and the numeric cell are absent: both already carry an accent border while they hold focus, and a second mark on top of it would say the same thing twice.
             let ringed = matches!(
                 items[index],
                 Item::Checkbox { .. }
@@ -1783,9 +1836,15 @@ impl Ui {
             list.pop_clip();
         }
 
-        // Tab selection bar. After the children because a hover fill spans the
-        // whole tab and the bar sits inside its bottom edge; before it the fill
-        // would cover it.
+        // Tab selection bar. After the children because a hover fill spans the whole tab and the bar sits inside its bottom edge; before it the fill would cover it.
+        if let Item::NavBar { y, h, .. } = items[index] {
+            if h > 0.5 {
+                let inset = self.m(4.0);
+                let bar = Rect::new(r.x, (r.y + y + inset).round(), self.line(2.0), (h - inset * 2.0).max(0.0).round());
+                list.fill_rect(bar, t.accent);
+            }
+        }
+
         if let Item::TabBar { x, w, .. } = items[index] {
             if t.tab_underline && w > 0.5 {
                 let thickness = self.line(2.0);
@@ -1852,17 +1911,146 @@ impl Ui {
         fonts.draw_text(list, (x + advance).round(), baseline, MARKER, font, px, color);
     }
 
+    /// Fills the selected part of an editable line, behind its text.
+    /// `x` is where the text starts and `r` the rectangle of the field; the caller has the clip of the field in place. Both offsets are bytes and may lie anywhere: they are moved onto character boundaries first.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_selection(
+        &self,
+        fonts: &FontSystem,
+        list: &mut DrawList,
+        r: Rect,
+        x: f32,
+        text: &str,
+        caret: usize,
+        select: usize,
+    ) {
+        let (caret, select) = (snap(text, caret), snap(text, select));
+        let (low, high) = (caret.min(select), caret.max(select));
+        if low == high {
+            return;
+        }
+        let x0 = x + fonts.measure(&text[..low], FontId::Mono, self.ui_px);
+        let x1 = x + fonts.measure(&text[..high], FontId::Mono, self.ui_px);
+        let inset = self.m(3.0);
+        list.fill_rect(Rect::from_min_max(x0, r.y + inset, x1, r.bottom() - inset), self.theme.accent_dim);
+    }
+
+    /// Draws the mark of an icon button centred in a rectangle.
+    fn draw_icon(&self, list: &mut DrawList, r: Rect, icon: Icon, color: Color) {
+        let (cx, cy) = ((r.x + r.w * 0.5).round(), (r.y + r.h * 0.5).round());
+        let a = self.m(4.0);
+        let th = self.line(1.0);
+        // Slanted strokes are not snapped to pixels, so their thickness is left fractional.
+        let stroke = (1.2 * self.scale).max(1.0);
+        match icon {
+            Icon::Close => {
+                list.line_aa(cx - a, cy - a, cx + a, cy + a, stroke, color);
+                list.line_aa(cx - a, cy + a, cx + a, cy - a, stroke, color);
+            }
+            Icon::Add => {
+                // One thickness longer than twice the arm, so the crossing sits in the middle of both strokes.
+                list.hline(cx - a, cx + a + th, cy, th, color);
+                list.vline(cx, cy - a, cy + a + th, th, color);
+            }
+            Icon::Eye | Icon::EyeOff => {
+                // A lens of six strokes around a pupil, or under a stroke.
+                let (w, h) = (a * 1.5, a * 0.75);
+                let lens = [(-w, 0.0), (-w * 0.5, -h), (w * 0.5, -h), (w, 0.0), (w * 0.5, h), (-w * 0.5, h)];
+                for k in 0..lens.len() {
+                    let (p, q) = (lens[k], lens[(k + 1) % lens.len()]);
+                    list.line_aa(cx + p.0, cy + p.1, cx + q.0, cy + q.1, stroke, color);
+                }
+                if icon == Icon::Eye {
+                    let d = self.line(2.0);
+                    list.fill_rect(Rect::new(cx - d * 0.5, cy - d * 0.5, d, d), color);
+                } else {
+                    list.line_aa(cx - w, cy + a, cx + w, cy - a, stroke, color);
+                }
+            }
+            Icon::Play => {
+                let corners = [(-a * 0.7, -a), (a, 0.0), (-a * 0.7, a)];
+                for k in 0..corners.len() {
+                    let (p, q) = (corners[k], corners[(k + 1) % corners.len()]);
+                    list.line_aa(cx + p.0, cy + p.1, cx + q.0, cy + q.1, stroke, color);
+                }
+            }
+            Icon::Pause => {
+                let bar = self.line(2.0);
+                list.fill_rect(Rect::new(cx - bar * 1.5, cy - a, bar, a * 2.0), color);
+                list.fill_rect(Rect::new(cx + bar * 0.5, cy - a, bar, a * 2.0), color);
+            }
+            Icon::Copy => {
+                // Two sheets, the front one a step down and to the right.
+                let (side, step) = (self.m(6.0), self.m(2.0));
+                list.stroke_rect(Rect::new(cx - a, cy - a, side, side), th, color);
+                list.stroke_rect(Rect::new(cx - a + step, cy - a + step, side, side), th, color);
+            }
+            Icon::Grip => {
+                for k in -1..=1 {
+                    list.hline(cx - a, cx + a, cy + k as f32 * self.m(3.0), th, color);
+                }
+            }
+        }
+    }
+
+    /// Draws the palette of a colour sample: a grid of `PALETTE_COLUMNS` cells to a row, each as large as a control row is high.
+    /// Returns the full geometry and the part of it drawn, and reveals from the edge at the sample, both as `draw_popup` does for a list.
+    fn draw_palette(&self, popup: &Popup, anchor: Rect, list: &mut DrawList) -> (Rect, Rect) {
+        if anchor.is_empty() || popup.colors.is_empty() {
+            return (Rect::default(), Rect::default());
+        }
+        let t = &self.theme;
+        let border = self.line(t.border_px);
+        let cell = self.m(t.row_height);
+        let columns = popup.colors.len().min(PALETTE_COLUMNS);
+        let rows = popup.colors.len().div_ceil(PALETTE_COLUMNS);
+        let (w, h) = (cell * columns as f32 + border * 2.0, cell * rows as f32 + border * 2.0);
+
+        let mut y = anchor.bottom();
+        if y + h > self.viewport.bottom() {
+            y = (anchor.y - h).max(self.viewport.y);
+        }
+        let x = anchor.x.min(self.viewport.right() - w).max(self.viewport.x);
+        let rect = Rect::new(x.round(), y.round(), w.round(), h.round());
+
+        let upward = y < anchor.y;
+        let shown = (rect.h * popup.anim.clamp(0.0, 1.0)).round();
+        if shown < 2.0 {
+            return (rect, Rect::default());
+        }
+        let visible = if upward {
+            Rect::new(rect.x, rect.bottom() - shown, rect.w, shown)
+        } else {
+            Rect::new(rect.x, rect.y, rect.w, shown)
+        };
+
+        list.fill_rect(visible, t.surface);
+        list.stroke_rect(visible, border, t.accent);
+        list.push_clip(visible);
+        let inset = self.m(3.0);
+        for (k, color) in popup.colors.iter().enumerate() {
+            let slot = Rect::new(
+                rect.x + border + cell * (k % PALETTE_COLUMNS) as f32,
+                rect.y + border + cell * (k / PALETTE_COLUMNS) as f32,
+                cell,
+                cell,
+            );
+            list.fill_rect(slot.inset(inset), *color);
+            // The chosen cell is framed; so is the one under the pointer while the palette accepts input.
+            let hovered = popup.open && self.input.inside && slot.contains(self.input.mouse.0, self.input.mouse.1);
+            if k == popup.selected {
+                list.stroke_rect(slot.inset(inset - border * 2.0), border, t.text);
+            } else if hovered {
+                list.stroke_rect(slot.inset(inset - border * 2.0), border, t.text_dim);
+            }
+        }
+        list.pop_clip();
+        (rect, visible)
+    }
+
     /// Draws the combo list.
-    ///
-    /// Returns the full geometry and the part of it drawn, which during the
-    /// reveal are different rectangles and are read by different things: the row
-    /// arithmetic by the first, the containment test by the second.
-    ///
-    /// The reveal grows from the edge the list is anchored to, so the edge
-    /// touching the control stays put and the free one moves. Rows are drawn at
-    /// their final positions and clipped rather than sliding with the edge, which
-    /// is a shade rising rather than a drawer being pulled: the calmer of the two
-    /// and the one that does not move text an operator is already reading.
+    /// Returns the full geometry and the part of it drawn, which during the reveal are different rectangles and are read by different things: the row arithmetic by the first, the containment test by the second.
+    /// The reveal grows from the edge the list is anchored to, so the edge touching the control stays put and the free one moves. Rows are drawn at their final positions and clipped rather than sliding with the edge, which is a shade rising rather than a drawer being pulled: the calmer of the two and the one that does not move text an operator is already reading.
     fn draw_popup(
         &self,
         popup: &Popup,
@@ -1901,12 +2089,10 @@ impl Ui {
 
         let rect = Rect::new(x.round(), y.round(), w.round(), height.round());
 
-        // Which edge is anchored follows from where the list was placed: below
-        // the control the top edge is fixed, above it the bottom one is.
+        // Which edge is anchored follows from where the list was placed: below the control the top edge is fixed, above it the bottom one is.
         let upward = y < anchor.y;
         let shown = (rect.h * popup.anim.clamp(0.0, 1.0)).round();
-        // Below a couple of pixels there is nothing to draw but a sliver, which
-        // reads as a defect rather than as a beginning.
+        // Below a couple of pixels there is nothing to draw but a sliver, which reads as a defect rather than as a beginning.
         if shown < 2.0 {
             return (rect, Rect::default());
         }
@@ -1930,9 +2116,7 @@ impl Ui {
             if item.y > rect.bottom() {
                 break;
             }
-            // Only while the list accepts input. A row lighting up under the
-            // pointer as the list disappears claims the press is still going
-            // somewhere.
+            // Only while the list accepts input. A row lighting up under the pointer as the list disappears claims the press is still going somewhere.
             let hovered = popup.open
                 && self.input.inside
                 && item.contains(self.input.mouse.0, self.input.mouse.1);
@@ -2001,8 +2185,7 @@ impl Ui {
     }
 }
 
-/// Frame scoped builder. Holds the interface state and the font system, the
-/// two things every widget needs, so the call sites stay short.
+/// Frame scoped builder. Holds the interface state and the font system, the two things every widget needs, so the call sites stay short.
 pub struct Frame<'a> {
     pub ui: &'a mut Ui,
     pub fonts: &'a mut FontSystem,
@@ -2014,8 +2197,16 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// Fowler Noll Vo hash, chosen because it is short, has no dependencies and
-/// distributes short ASCII keys well enough for an identity map.
+/// Largest character boundary of `text` at or below a byte offset. Retained offsets outlive the buffer they were taken from, so every reader passes them through here before slicing.
+fn snap(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// Fowler Noll Vo hash, chosen because it is short, has no dependencies and distributes short ASCII keys well enough for an identity map.
 fn fnv(text: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in text.as_bytes() {

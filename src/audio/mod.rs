@@ -1,25 +1,14 @@
 //! Audio capture subsystem.
-//!
-//! Layering: this module owns the capture thread, the lock free queue and the
-//! published status. The device specific loops live in wasapi and wavein, the
-//! conditioning chain in process and resample, the format handling in convert,
-//! the headphone path in monitor. Only the raw declarations stay under the
-//! platform layer.
-//!
-//! Nothing on the interface thread ever blocks on the capture thread, and the
-//! capture thread stops allocating after the first block, which keeps the time
-//! spent inside the driver callback bounded.
-//!
+//! Layering: this module owns the capture thread, the lock free queue and the published status. The device specific loops live in wasapi and wavein, the conditioning chain in process and resample, the format handling in convert, the headphone path in monitor. Only the raw declarations stay under the platform layer.
+//! Nothing on the interface thread ever blocks on the capture thread, and the capture thread stops allocating after the first block, which keeps the time spent inside the driver callback bounded.
 //! Chain applied to every captured block, in order:
-//!   interleaved device frames -> mono f32 (Converter)
+//!   interleaved device frames -> pairs of f32 (Converter)
 //!   direct current removal, operator gain, level measurement (Frontend)
 //!   rate conversion to the decoder rate (Resampler)
 //!   lock free queue to the decoders (Producer)
 //!   lock free queue to the monitor (Producer), when one is listening
-//!
-//! The two queues carry the same samples and are otherwise independent. That is
-//! deliberate: the monitor is allowed to fall behind and drop, the decoders are
-//! not, and a single queue would force one policy on both.
+//!   lock free queue to the recorder (Producer), when one is recording
+//! The queues carry the same samples under separate policies: a block dropped for the decoders or the recorder is counted as an overrun, one dropped for the monitor is not.
 
 pub mod convert;
 pub mod device;
@@ -47,25 +36,14 @@ pub use monitor::{MonitorConfig, MonitorStatus, MonitorStream};
 pub use process::AgcConfig;
 
 /// Seconds of audio the monitor tap holds.
-///
-/// Short on purpose. Every sample in it is a sample the operator has not heard
-/// yet, and a monitor that lags the waterfall by a quarter of a second is worse
-/// than useless for judging whether the detector is centred. A tenth of a second
-/// is well above the jitter of either device and below what the ear notices as
-/// delay against the display.
+/// The depth is listening latency. A tenth of a second is above the jitter of either device and below a delay audible against the display.
 const MONITOR_TAP_SECONDS: f32 = 0.1;
 
 /// Seconds of audio the recorder tap holds.
-///
-/// Far longer than the monitor tap, and for the opposite reason. The monitor
-/// discards what it cannot play, because a sample heard late is worse than one
-/// not heard; the recorder must not discard anything, because a hole in a
-/// recording cannot be recovered from. Four seconds covers a disk that stalled
-/// on a flush or on a directory scan.
+/// The recorder must not lose blocks, so the tap covers a disk that stalls on a flush or on a directory scan.
 const RECORD_TAP_SECONDS: f32 = 4.0;
 
-/// Lists the devices that make sense for the selected backend. Enumeration
-/// touches COM, so it runs on the caller thread and is not called per frame.
+/// Lists the devices that make sense for the selected backend. Enumeration touches COM, so it runs on the caller thread and is not called per frame.
 pub fn enumerate(kind: AudioBackend) -> Vec<DeviceInfo> {
     device::enumerate(kind)
 }
@@ -75,11 +53,9 @@ pub fn enumerate_output() -> Vec<DeviceInfo> {
     device::enumerate_render()
 }
 
-/// Dispatches to the backend loop. Blocks until the stop flag is raised or the
-/// device fails, and returns the reason in the error case.
+/// Dispatches to the backend loop. Blocks until the stop flag is raised or the device fails, and returns the reason in the error case.
 fn run_backend(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) -> Result<()> {
-    // The direction comes from the device identifier, so the backend only picks
-    // the API.
+    // The direction comes from the device identifier, so the backend only picks the API.
     match cfg.backend {
         AudioBackend::Wasapi => wasapi::run(cfg, pipeline, stop),
         AudioBackend::WaveIn => wavein::run(cfg, pipeline, stop),
@@ -91,11 +67,9 @@ fn run_backend(cfg: &CaptureConfig, pipeline: &mut Pipeline, stop: &AtomicBool) 
 #[derive(Debug, Clone)]
 pub struct CaptureConfig {
     pub backend: AudioBackend,
-    /// Endpoint identifier for WASAPI, decimal index for waveIn, empty for the
-    /// system default.
+    /// Endpoint identifier for WASAPI, decimal index for waveIn, empty for the system default.
     pub device_id: String,
-    /// Rate asked of the device. Ignored by WASAPI shared mode, which always
-    /// hands back the mix format.
+    /// Rate asked of the device. Ignored by WASAPI shared mode, which always hands back the mix format.
     pub requested_rate: u32,
     pub period_ms: u32,
     pub exclusive: bool,
@@ -109,11 +83,7 @@ pub struct CaptureConfig {
 
 impl CaptureConfig {
     /// Derives the configuration.
-    ///
-    /// The transform section takes part because the target rate is the stated
-    /// rate divided by the reduction, and the resampler already band limits for
-    /// whatever target it is given: a second decimation stage would need a
-    /// second anti aliasing filter to do the same thing.
+    /// The transform section takes part because the target rate is the stated rate divided by the reduction, and the resampler already band limits for whatever target it is given: a second decimation stage would need a second anti aliasing filter to do the same thing.
     pub fn from_settings(audio: &AudioSettings, dsp: &DspSettings) -> CaptureConfig {
         CaptureConfig {
             backend: audio.backend,
@@ -132,8 +102,7 @@ impl CaptureConfig {
 
 // ------------------------------------------------------------------ status
 
-/// Format codes published through the atomic status. A plain integer avoids a
-/// lock on a value the interface reads every frame.
+/// Format codes published through the atomic status. A plain integer avoids a lock on a value the interface reads every frame.
 const FMT_NONE: u32 = 0;
 const FMT_U8: u32 = 1;
 const FMT_I16: u32 = 2;
@@ -164,20 +133,16 @@ fn format_name(code: u32) -> &'static str {
 
 struct Shared {
     running: AtomicBool,
-    /// Set while a loopback stream receives nothing but silence. Not an error:
-    /// the endpoint is open and healthy, there is simply no playback on it.
+    /// Set while a loopback stream receives nothing but silence. Not an error: the endpoint is open and healthy, there is simply no playback on it.
     silent: AtomicBool,
-    /// Cleared while no monitor is listening, so the capture thread skips the
-    /// tap write entirely rather than filling a queue nobody drains.
+    /// Cleared while no monitor is listening, so the capture thread skips the tap write entirely rather than filling a queue nobody drains.
     monitor: AtomicBool,
-    /// Cleared while nothing is recording, so the capture thread skips the
-    /// second tap write entirely rather than filling a queue nobody drains.
+    /// Cleared while nothing is recording, so the capture thread skips the second tap write entirely rather than filling a queue nobody drains.
     recording: AtomicBool,
     device_rate: AtomicU32,
     channels: AtomicU32,
     format: AtomicU32,
-    /// Levels are stored as the raw bits of an f32; each slot is written by one
-    /// thread and read by one thread, so a torn value is impossible.
+    /// Levels are stored as the raw bits of an f32; each slot is written by one thread and read by one thread, so a torn value is impossible.
     peak_bits: AtomicU32,
     rms_bits: AtomicU32,
     frames: AtomicU64,
@@ -230,8 +195,7 @@ pub struct AudioStatus {
 }
 
 impl AudioStatus {
-    /// Placeholder used while no stream exists, so the interface always has a
-    /// value to render.
+    /// Placeholder used while no stream exists, so the interface always has a value to render.
     pub fn idle() -> AudioStatus {
         AudioStatus {
             running: false,
@@ -251,40 +215,21 @@ impl AudioStatus {
 
 // ---------------------------------------------------------------- pipeline
 
-/// Conditioning chain driven by the backend. Lives on the capture thread and is
-/// never touched from anywhere else.
-///
-/// The chain deliberately has no automatic gain control. A gain loop fast enough
-/// to be useful for listening operates on the same time scale as the keying it
-/// is supposed to pass through: at twenty words per minute a dash lasts a
-/// hundred and eighty milliseconds and a gap sixty, which is exactly the range
-/// of any sane attack and release pair. The loop then flattens the very envelope
-/// the keying detector measures, and in the gaps it raises the gain until the
-/// noise reaches the target level, which the detector cannot distinguish from a
-/// signal.
-///
-/// Both channels are carried to the end. A receiver fed quadrature needs them
-/// apart, and which arrangement is in force is a receiver setting the capture
-/// thread does not know. Reducing here would settle that question in the wrong
-/// place and would cost a stream restart to change.
+/// Conditioning chain driven by the backend. Lives on the capture thread and is never touched from anywhere else.
+/// No gain control: the attack and release times of a usable loop overlap the element lengths of keying (a dash of 180 ms and a gap of 60 ms at twenty words per minute). Such a loop flattens the envelope the keying detector measures and raises the noise to the target level in the gaps.
+/// Both channels are carried to the end: a quadrature input needs them apart, and whether the input is one is a receiver setting unknown to this thread.
 pub struct Pipeline {
     producer: Producer<[f32; 2]>,
     /// Second queue feeding the headphone path.
     tap: Producer<[f32; 2]>,
     /// Third queue feeding the recorder.
-    ///
-    /// Separate from the monitor tap because the two carry opposite policies: a
-    /// block the monitor cannot take is dropped, a block the recorder cannot
-    /// take is a fault worth counting.
+    /// Separate from the monitor tap because the two carry opposite policies: a block the monitor cannot take is dropped, a block the recorder cannot take is a fault worth counting.
     record: Producer<[f32; 2]>,
     shared: Arc<Shared>,
     cfg: CaptureConfig,
     converter: Option<Converter>,
     frontend: Option<Frontend>,
-    /// One resampler per channel. Two instances rather than one pair aware
-    /// filter, because they are driven by identical sample counts and are
-    /// deterministic, so their phase cannot diverge; a single filter would have
-    /// to interleave two histories for no benefit.
+    /// One resampler per channel. Two instances rather than one pair aware filter, because they are driven by identical sample counts and are deterministic, so their phase cannot diverge; a single filter would have to interleave two histories for no benefit.
     resample_i: Option<Resampler>,
     resample_q: Option<Resampler>,
     /// Scratch buffers, reused so the chain does not allocate per block.
@@ -323,8 +268,7 @@ impl Pipeline {
         }
     }
 
-    /// Called once by the backend after the device format is known. Everything
-    /// that depends on the rate or the layout is built here.
+    /// Called once by the backend after the device format is known. Everything that depends on the rate or the layout is built here.
     pub fn configure(
         &mut self,
         rate: u32,
@@ -356,8 +300,7 @@ impl Pipeline {
 
     /// Feeds one captured block of interleaved device frames.
     pub fn push(&mut self, bytes: &[u8], frames: usize) {
-        // The scratch buffer is moved out so the converter, which is borrowed
-        // from the same structure, can write into it.
+        // The scratch buffer is moved out so the converter, which is borrowed from the same structure, can write into it.
         let mut pairs = std::mem::take(&mut self.pairs);
         pairs.clear();
         if let Some(c) = self.converter.as_ref() {
@@ -367,9 +310,7 @@ impl Pipeline {
         self.run_chain();
     }
 
-    /// Fills a gap the driver reported as silence. The samples still go through
-    /// the chain so the resampler phase and the decoder sample clock stay
-    /// aligned with real time.
+    /// Fills a gap the driver reported as silence. The samples still go through the chain so the resampler phase and the decoder sample clock stay aligned with real time.
     pub fn push_silence(&mut self, frames: usize) {
         self.pairs.clear();
         self.pairs.resize(frames, [0.0, 0.0]);
@@ -380,10 +321,7 @@ impl Pipeline {
         self.shared.discontinuities.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Reports whether the stream is currently carrying anything. A loopback
-    /// endpoint stops delivering packets entirely when no application plays to
-    /// it, which is indistinguishable from a broken device unless it is said out
-    /// loud.
+    /// Reports whether the stream is currently carrying anything. A loopback endpoint stops delivering packets entirely when no application plays to it, which is indistinguishable from a broken device unless it is said out loud.
     pub fn note_silence(&mut self, silent: bool) {
         self.shared.silent.store(silent, Ordering::Relaxed);
     }
@@ -400,10 +338,7 @@ impl Pipeline {
             Shared::store_f32(&self.shared.rms_bits, linear_to_db(f.meter.rms()));
         }
 
-        // Split, convert, recombine. The two resamplers consume equal counts and
-        // produce equal counts, so the pair is never torn; asserting that here
-        // rather than trusting it would cost a branch per block for a property
-        // the construction already guarantees.
+        // Split, convert, recombine. The two resamplers consume equal counts and produce equal counts, so the pair is never torn; asserting that here rather than trusting it would cost a branch per block for a property the construction already guarantees.
         let mut lane_i = std::mem::take(&mut self.lane_i);
         let mut lane_q = std::mem::take(&mut self.lane_q);
         lane_i.clear();
@@ -436,26 +371,19 @@ impl Pipeline {
         }
 
         if !out.is_empty() {
-            // A full queue means the interface stalled. Dropping the block is
-            // the correct behaviour for a receiver: the audio path must not wait
-            // for the display.
+            // A full queue means the interface stalled. Dropping the block is the correct behaviour for a receiver: the audio path must not wait for the display.
             if self.producer.write(&out) {
                 self.shared.frames.fetch_add(out.len() as u64, Ordering::Relaxed);
             } else {
                 self.shared.overruns.fetch_add(1, Ordering::Relaxed);
             }
 
-            // The monitor tap is best effort by construction. Its queue is
-            // short, because latency there is the whole point, and a block that
-            // does not fit is a block the listener was going to hear late anyway.
+            // The monitor tap is best effort by construction. Its queue is short, because latency there is the whole point, and a block that does not fit is a block the listener was going to hear late anyway.
             if self.shared.monitor.load(Ordering::Relaxed) {
                 let _ = self.tap.write(&out);
             }
 
-            // The recorder is not best effort. A block that does not fit is a
-            // gap in the file, so it is counted rather than ignored: the
-            // operator has to be able to tell a recording with holes from one
-            // without.
+            // The recorder is not best effort. A block that does not fit is a gap in the file, so it is counted rather than ignored: the operator has to be able to tell a recording with holes from one without.
             if self.shared.recording.load(Ordering::Relaxed) && !self.record.write(&out) {
                 self.shared.overruns.fetch_add(1, Ordering::Relaxed);
             }
@@ -478,11 +406,7 @@ pub struct CaptureStream {
     handle: Option<JoinHandle<()>>,
     consumer: Consumer<[f32; 2]>,
     /// Reading end of the monitor tap.
-    ///
-    /// Held rather than handed over, so a monitor that stopped can be started
-    /// again. A queue has one reader and that rule is kept by the owner allowing
-    /// one listener at a time, not by making the handle unrepeatable: the second
-    /// is a mistake that presents as silence with no way back.
+    /// Held by the stream and shared, so a stopped monitor can be started again. The queue has one reader; the owner keeps that by running one listener at a time.
     tap: Arc<Consumer<[f32; 2]>>,
     /// Reading end of the recorder tap.
     record: Arc<Consumer<[f32; 2]>>,
@@ -493,8 +417,7 @@ pub struct CaptureStream {
 
 impl CaptureStream {
     pub fn start(cfg: CaptureConfig) -> Result<CaptureStream> {
-        // The queue holds converted pairs, so its capacity follows the decoder
-        // rate rather than the device rate.
+        // The queue holds converted pairs, so its capacity follows the decoder rate rather than the device rate.
         let rate = if cfg.target_rate == 0 { 48_000 } else { cfg.target_rate };
         let capacity = ((rate as f32 * cfg.ring_seconds.max(0.25)) as usize).max(4096);
         let (producer, consumer) = ring::channel::<[f32; 2]>(capacity);
@@ -534,9 +457,7 @@ impl CaptureStream {
             })
             .map_err(|e| Error::audio(format!("cannot start the capture thread: {}", e)))?;
 
-        // The identifier carries the direction, so it is decoded here as well:
-        // a log line that only shows the endpoint string tells nothing about
-        // whether the stream is an input or a loopback.
+        // The identifier carries the direction, so it is decoded here as well: a log line that only shows the endpoint string tells nothing about whether the stream is an input or a loopback.
         let reference = device::DeviceRef::parse(&cfg.device_id, cfg.backend);
         crate::log_info!(
             "audio",
@@ -582,11 +503,7 @@ impl CaptureStream {
     }
 
     /// Hands a listener a reference to the monitor tap.
-    ///
-    /// Shared rather than moved. The reading end stays with the stream, so
-    /// stopping the monitor and starting it again costs nothing; the caller is
-    /// responsible for running one listener at a time, which it already is by
-    /// holding one monitor.
+    /// Shared rather than moved. The reading end stays with the stream, so stopping the monitor and starting it again costs nothing; the caller is responsible for running one listener at a time, which it already is by holding one monitor.
     pub fn tap(&self) -> Arc<Consumer<[f32; 2]>> {
         self.tap.clone()
     }
@@ -606,9 +523,7 @@ impl CaptureStream {
     }
 
     /// Channels the device delivers.
-    ///
-    /// One means the two slots of a frame carry the same value, so a quadrature
-    /// pair is impossible however the receiver is configured.
+    /// One means the two slots of a frame carry the same value, so a quadrature pair is impossible however the receiver is configured.
     pub fn device_channels(&self) -> u32 {
         self.shared.channels.load(Ordering::Relaxed)
     }
@@ -635,8 +550,7 @@ impl CaptureStream {
         }
     }
 
-    /// Signals the loop and waits for it. The backend polls the flag at a
-    /// quarter of the device period, so the wait is short.
+    /// Signals the loop and waits for it. The backend polls the flag at a quarter of the device period, so the wait is short.
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(h) = self.handle.take() {

@@ -1,39 +1,9 @@
 //! Replay of a recorded ring.
-//!
-//! ## Why a thread rather than a read on the interface thread
-//!
-//! A recording read as fast as the disk allows would pass a minute of audio
-//! through the decoders in one frame. Every timing estimate in them is expressed
-//! in samples and is compared against wall clock nowhere, so the decoding would
-//! be correct and the display would be a blur; the waterfall would scroll a
-//! thousand lines between two frames and the operator would see the last of
-//! them.
-//!
-//! So the replay is paced, and pacing on the interface thread would tie the
-//! playback rate to the frame rate. A thread of its own with a queue between
-//! them is the same arrangement the capture path already uses, which is what
-//! lets the shell swap one for the other with a branch rather than a rewrite.
-//!
-//! ## Why the queue is shallow
-//!
-//! The queue depth is the distance between what the operator hears and what the
-//! markers say the dial was. A deep queue absorbs a stalled frame and lies about
-//! the frequency by its own depth; three blocks is enough for the jitter of a
-//! frame and bounds the error to a second and a half at the default block, which
-//! only matters while a dial is being swept.
-//!
-//! A block that does not fit is retried rather than dropped. Dropping is right
-//! for a monitor, where a late sample is worse than a missing one, and wrong
-//! here: the whole reason to replay is to decode something that was missed, and
-//! a decoder cannot decode a hole.
-//!
-//! ## Following the live edge
-//!
-//! The newest segment grows while the recorder writes it. A replay positioned at
-//! its end waits rather than stopping, and the timeline is refreshed to pick up
-//! the blocks that arrived meanwhile. That is what makes a recording browsable
-//! the way live audio is: the operator scrubs back, listens, and lets the
-//! position run forward until it catches up with the present.
+//! A thread rather than a read on the interface thread: A recording read as fast as the disk allows would pass a minute of audio through the decoders in one frame. Every timing estimate in them is expressed in samples and is compared against wall clock nowhere, so the decoding would be correct and the display would be a blur; the waterfall would scroll a thousand lines between two frames and the operator would see the last of them.
+//! So the replay is paced, and pacing on the interface thread would tie the playback rate to the frame rate. A thread of its own with a queue between them is the same arrangement the capture path already uses, which is what lets the shell swap one for the other with a branch rather than a rewrite.
+//! The queue is shallow: The queue depth is the distance between what the operator hears and what the markers say the dial was. A deep queue absorbs a stalled frame and lies about the frequency by its own depth; three blocks is enough for the jitter of a frame and bounds the error to a second and a half at the default block, which only matters while a dial is being swept.
+//! A block that does not fit is retried rather than dropped. Dropping is right for a monitor, where a late sample is worse than a missing one, and wrong here: the whole reason to replay is to decode something that was missed, and a decoder cannot decode a hole.
+//! Following the live edge: The newest segment grows while the recorder writes it. A replay positioned at its end waits rather than stopping, and the timeline is refreshed to pick up the blocks that arrived meanwhile. That is what makes a recording browsable the way live audio is: the operator scrubs back, listens, and lets the position run forward until it catches up with the present.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -51,25 +21,15 @@ use super::{scan, SegmentInfo};
 const RING_BLOCKS: usize = 3;
 
 /// Time the thread waits when it has nothing to do.
-///
-/// Short enough that a seek or an unpause is acted on within a frame, long
-/// enough that a paused replay costs nothing measurable.
+/// Short enough that a seek or an unpause is acted on within a frame, long enough that a paused replay costs nothing measurable.
 const IDLE_MS: u32 = 5;
 
 /// Periods the deadline may fall behind before it is resynchronized.
-///
-/// A stall longer than this means the wall clock has moved past what the queue
-/// can absorb, and catching up would deliver a burst of audio the display cannot
-/// follow. Resynchronizing loses no samples, only the claim that playback is
-/// still in step with the clock it started against.
+/// A stall longer than this means the wall clock has moved past what the queue can absorb, and catching up would deliver a burst of audio the display cannot follow. Resynchronizing loses no samples, only the claim that playback is still in step with the clock it started against.
 const RESYNC_PERIODS: f64 = 8.0;
 
 /// Slowest and fastest playback.
-///
-/// The floor is where an operator picks apart one character of keying; the
-/// ceiling is where the waterfall still shows a stripe rather than a smear. Past
-/// either the display stops being informative, which is the only reason a bound
-/// exists at all.
+/// The floor is where an operator picks apart one character of keying; the ceiling is where the waterfall still shows a stripe rather than a smear. Past either the display stops being informative, which is the only reason a bound exists at all.
 pub const SPEED_MIN: f32 = 0.25;
 pub const SPEED_MAX: f32 = 8.0;
 
@@ -86,10 +46,7 @@ pub struct Segment {
     /// Monotonic counter at the same instant.
     pub start_ticks: i64,
     /// True when this segment does not continue the previous one.
-    ///
-    /// Derived from the monotonic counter rather than from the wall clock,
-    /// because a clock adjustment between two segments would make contiguous
-    /// audio look discontinuous and a discontinuity look like an overlap.
+    /// Derived from the monotonic counter rather than from the wall clock, because a clock adjustment between two segments would make contiguous audio look discontinuous and a discontinuity look like an overlap.
     pub gap_before: bool,
 }
 
@@ -103,15 +60,8 @@ pub struct BlockRef {
 }
 
 /// Every block of every segment, in order.
-///
-/// Flattened on purpose. Seeking then costs one index rather than a search
-/// through the segments, and a scrub bar is an array walk rather than a nested
-/// loop over files.
-///
-/// The markers are held in memory and the samples are not. A marker is thirty
-/// two bytes and a block is tens of kilobytes, so an hour of recording is a
-/// quarter of a megabyte of markers: the whole timeline, the levels for the
-/// scrub bar and the dial frequency of every moment, without touching the audio.
+/// Flattened on purpose. Seeking then costs one index rather than a search through the segments, and a scrub bar is an array walk rather than a nested loop over files.
+/// The markers are held in memory and the samples are not. A marker is thirty two bytes and a block is tens of kilobytes, so an hour of recording is a quarter of a megabyte of markers: the whole timeline, the levels for the scrub bar and the dial frequency of every moment, without touching the audio.
 #[derive(Debug, Clone, Default)]
 pub struct Timeline {
     pub segments: Vec<Segment>,
@@ -128,12 +78,7 @@ pub struct Timeline {
 
 impl Timeline {
     /// Reads a directory into a timeline.
-    ///
-    /// A segment whose geometry differs from the first is skipped rather than
-    /// adapted: the replay feeds one chain at one rate, and a mid recording rate
-    /// change would need the chain rebuilt in the middle of playback. Such a
-    /// segment is still listed by the catalogue, so an operator can export it on
-    /// its own.
+    /// A segment whose geometry differs from the first is skipped rather than adapted: the replay feeds one chain at one rate, and a mid recording rate change would need the chain rebuilt in the middle of playback. Such a segment is still listed by the catalogue, so an operator can export it on its own.
     pub fn build(directory: &Path) -> Timeline {
         let mut out = Timeline::default();
         let found = scan(directory);
@@ -164,8 +109,7 @@ impl Timeline {
                 continue;
             }
 
-            // Contiguity. The tolerance is one block, which covers the interval
-            // between closing one segment and opening the next.
+            // Contiguity. The tolerance is one block, which covers the interval between closing one segment and opening the next.
             let gap_before = match out.segments.last() {
                 None => false,
                 Some(previous) => {
@@ -221,16 +165,8 @@ impl Timeline {
     }
 
     /// Picks up blocks the recorder appended to the newest segment.
-    ///
-    /// Only the last segment is examined. An earlier one cannot grow: the
-    /// recorder closes a segment before opening the next and never returns to
-    /// it, so rescanning them would be reading the whole directory to learn
-    /// nothing.
-    ///
-    /// A segment that appeared since the last build is not picked up here. That
-    /// needs a full rebuild, because a new segment may be discontinuous with the
-    /// previous one and the contiguity of the whole chain has to be recomputed.
-    /// The caller decides when to pay for that.
+    /// Only the last segment is examined. An earlier one cannot grow: the recorder closes a segment before opening the next and never returns to it, so rescanning them would be reading the whole directory to learn nothing.
+    /// A segment that appeared since the last build is not picked up here. That needs a full rebuild, because a new segment may be discontinuous with the previous one and the contiguity of the whole chain has to be recomputed. The caller decides when to pay for that.
     pub fn refresh_tail(&mut self) -> usize {
         let index = match self.segments.len().checked_sub(1) {
             Some(i) => i,
@@ -253,10 +189,7 @@ impl Timeline {
     }
 
     /// True when a new segment has appeared or the tail grew.
-    ///
-    /// Cheap: a directory listing and one header read, no markers. Called on a
-    /// timer so the interface notices a recorder that rotated without paying for
-    /// a rebuild every frame.
+    /// Cheap: a directory listing and one header read, no markers. Called on a timer so the interface notices a recorder that rotated without paying for a rebuild every frame.
     pub fn is_stale(&self, directory: &Path) -> bool {
         let found = scan(directory);
         let usable = found.iter().filter(|s| s.info.is_some() && s.blocks > 0).count();
@@ -286,9 +219,7 @@ impl Timeline {
     }
 
     /// Wall clock of a block, seconds since the epoch.
-    ///
-    /// Derived from the segment start rather than stored per block: a block
-    /// carries what changes and the start time does not.
+    /// Derived from the segment start rather than stored per block: a block carries what changes and the start time does not.
     pub fn unix_of(&self, index: usize) -> i64 {
         match self.blocks.get(index) {
             Some(b) => match self.segments.get(b.segment as usize) {
@@ -338,15 +269,11 @@ struct Shared {
     /// Playback rate as float bits.
     speed_bits: AtomicU32,
     /// Requested position, or minus one when none is pending.
-    ///
-    /// A request rather than a direct write, because the thread has to clear the
-    /// queue as part of the move: audio already in it belongs to the old
-    /// position and would be heard after the jump.
+    /// A request rather than a direct write, because the thread has to clear the queue as part of the move: audio already in it belongs to the old position and would be heard after the jump.
     seek: AtomicI64,
     /// Block the thread last delivered.
     position: AtomicU64,
-    /// Raised on every seek, so the consumer knows the chain holds audio from a
-    /// discontinuity and must be reset.
+    /// Raised on every seek, so the consumer knows the chain holds audio from a discontinuity and must be reset.
     generation: AtomicU32,
     /// Wait at the end instead of stopping.
     follow: AtomicBool,
@@ -429,11 +356,7 @@ pub struct ReplayStream {
     handle: Option<JoinHandle<()>>,
     consumer: Consumer<[f32; 2]>,
     /// Timeline shared with the thread.
-    ///
-    /// A lock rather than a copy per side. The thread takes it once per block,
-    /// which at the fastest speed is a few dozen times a second, and the
-    /// interface takes it when it redraws the scrub bar; neither is on a path
-    /// where a lock is measurable.
+    /// A lock rather than a copy per side. The thread takes it once per block, which at the fastest speed is a few dozen times a second, and the interface takes it when it redraws the scrub bar; neither is on a path where a lock is measurable.
     timeline: Arc<Mutex<Timeline>>,
     rate: u32,
     block_len: usize,
@@ -442,10 +365,7 @@ pub struct ReplayStream {
 
 impl ReplayStream {
     /// Opens a recording and starts the thread, paused.
-    ///
-    /// Paused rather than playing: opening a recording is a step towards
-    /// deciding where to listen, and a replay that started at the beginning
-    /// would have to be stopped before it could be positioned.
+    /// Paused rather than playing: opening a recording is a step towards deciding where to listen, and a replay that started at the beginning would have to be stopped before it could be positioned.
     pub fn open(timeline: Timeline) -> Result<ReplayStream> {
         if timeline.is_empty() {
             return Err(Error::io("the recording holds no readable audio"));
@@ -533,10 +453,7 @@ impl ReplayStream {
     }
 
     /// Copy of the timeline, for drawing.
-    ///
-    /// A copy rather than a guard, because the caller draws with it while the
-    /// thread keeps playing, and holding the lock across a frame would stall
-    /// playback at every redraw.
+    /// A copy rather than a guard, because the caller draws with it while the thread keeps playing, and holding the lock across a frame would stall playback at every redraw.
     pub fn timeline(&self) -> Timeline {
         self.timeline
             .lock()
@@ -545,9 +462,7 @@ impl ReplayStream {
     }
 
     /// Marker of the block being delivered.
-    ///
-    /// What turns the replayed audio back into a picture of a band. Read per
-    /// frame, so it takes the lock rather than copying the timeline.
+    /// What turns the replayed audio back into a picture of a band. Read per frame, so it takes the lock rather than copying the timeline.
     pub fn marker(&self) -> rxr::Marker {
         let index = self.shared.position.load(Ordering::Relaxed) as usize;
         self.timeline
@@ -557,9 +472,7 @@ impl ReplayStream {
     }
 
     /// Picks up blocks the recorder appended.
-    ///
-    /// Called on a timer by the shell rather than by the thread, because a
-    /// rebuild reads the whole directory and the thread must not stall.
+    /// Called on a timer by the shell rather than by the thread, because a rebuild reads the whole directory and the thread must not stall.
     pub fn refresh_tail(&self) -> usize {
         self.timeline
             .lock()
@@ -568,10 +481,7 @@ impl ReplayStream {
     }
 
     /// Replaces the timeline outright, keeping the position.
-    ///
-    /// Used when a new segment appeared: the contiguity of the whole chain has
-    /// to be recomputed, so the timeline is rebuilt outside the lock and swapped
-    /// in here.
+    /// Used when a new segment appeared: the contiguity of the whole chain has to be recomputed, so the timeline is rebuilt outside the lock and swapped in here.
     pub fn replace_timeline(&self, next: Timeline) {
         if next.is_empty() {
             return;
@@ -581,8 +491,7 @@ impl ReplayStream {
             let mut held = self.timeline.lock().unwrap_or_else(|e| e.into_inner());
             *held = next;
         }
-        // A position past the end of the new timeline would leave the thread
-        // waiting on a block that does not exist.
+        // A position past the end of the new timeline would leave the thread waiting on a block that does not exist.
         let position = self.shared.position.load(Ordering::Relaxed) as usize;
         if position >= blocks {
             self.seek_block(blocks.saturating_sub(1));
@@ -698,18 +607,14 @@ fn run(
 
     let mut block: Vec<[f32; 2]> = Vec::with_capacity(8192);
     let mut marker = rxr::Marker::default();
-    // The reader is kept across blocks: consecutive blocks of one segment are
-    // the common case and reopening the file for each of them would be a system
-    // call per block for nothing.
+    // The reader is kept across blocks: consecutive blocks of one segment are the common case and reopening the file for each of them would be a system call per block for nothing.
     let mut open: Option<(u32, rxr::Reader)> = None;
     let mut position = 0usize;
     let mut next_due = ticks();
     let mut waiting = false;
 
     while !stop.load(Ordering::Relaxed) {
-        // A seek is honoured before anything else. The queue is emptied as part
-        // of it: what is in it belongs to the old position and would otherwise
-        // be heard after the jump.
+        // A seek is honoured before anything else. The queue is emptied as part of it: what is in it belongs to the old position and would otherwise be heard after the jump.
         let requested = shared.seek.swap(-1, Ordering::AcqRel);
         if requested >= 0 {
             position = requested as usize;
@@ -717,9 +622,7 @@ fn run(
             shared.generation.fetch_add(1, Ordering::Release);
             next_due = ticks();
             waiting = false;
-            // Not through the consumer, which lives on the other side. The
-            // producer cannot drain, so the queue is left to be consumed and the
-            // generation tells the consumer to discard the chain state instead.
+            // Not through the consumer, which lives on the other side. The producer cannot drain, so the queue is left to be consumed and the generation tells the consumer to discard the chain state instead.
         }
 
         if !shared.playing.load(Ordering::Relaxed) {
@@ -743,9 +646,7 @@ fn run(
                 continue;
             }
             if shared.follow.load(Ordering::Relaxed) {
-                // Waiting rather than stopping is what makes the recording
-                // browsable the way live audio is: the position sits at the edge
-                // and moves on as the recorder appends.
+                // Waiting rather than stopping is what makes the recording browsable the way live audio is: the position sits at the edge and moves on as the recorder appends.
                 if !waiting {
                     waiting = true;
                     crate::log_debug!("replay", "at the live edge, waiting");
@@ -761,9 +662,7 @@ fn run(
         }
         waiting = false;
 
-        // Pacing. The deadline is advanced by the period rather than measured
-        // from the previous block, so a block that took longer than its period
-        // does not add its own duration to the schedule.
+        // Pacing. The deadline is advanced by the period rather than measured from the previous block, so a block that took longer than its period does not add its own duration to the schedule.
         let speed = f32::from_bits(shared.speed_bits.load(Ordering::Relaxed))
             .clamp(SPEED_MIN, SPEED_MAX) as f64;
         let period = (block_seconds / speed * ticks_per_second()) as i64;
@@ -776,8 +675,7 @@ fn run(
             next_due = now;
         }
 
-        // Where the block lives. Taken per block because the timeline may have
-        // grown or been replaced since the last one.
+        // Where the block lives. Taken per block because the timeline may have grown or been replaced since the last one.
         let (segment, local, path) = {
             let held = timeline.lock().unwrap_or_else(|e| e.into_inner());
             match held.blocks.get(position) {
@@ -821,8 +719,7 @@ fn run(
         };
         match read {
             Ok(0) => {
-                // The segment shrank, which means the file was replaced under
-                // the replay. The reader is dropped so the next pass reopens it.
+                // The segment shrank, which means the file was replaced under the replay. The reader is dropped so the next pass reopens it.
                 open = None;
                 shared.faults.fetch_add(1, Ordering::Relaxed);
                 position += 1;
@@ -838,10 +735,7 @@ fn run(
             }
         }
 
-        // A block that does not fit is retried rather than dropped: the whole
-        // reason to replay is to decode what was missed, and a decoder cannot
-        // decode a hole. The deadline is not advanced either, so the retry does
-        // not lose its place in the schedule.
+        // A block that does not fit is retried rather than dropped: the whole reason to replay is to decode what was missed, and a decoder cannot decode a hole. The deadline is not advanced either, so the retry does not lose its place in the schedule.
         if !producer.write(&block) {
             crate::platform::sleep_ms(IDLE_MS);
             continue;

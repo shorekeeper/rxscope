@@ -1,10 +1,5 @@
 //! Window creation, message pump and event translation.
-//!
-//! The window proc does not run application logic. It only converts messages
-//! into platform::Event values and pushes them into a queue owned by the
-//! window; the application drains the queue once per frame. This keeps the
-//! reentrancy surface small: Windows can call the proc from inside
-//! DispatchMessageW at any time, and the only shared state is the queue.
+//! The window proc does not run application logic. It only converts messages into platform::Event values and pushes them into a queue owned by the window; the application drains the queue once per frame. This keeps the reentrancy surface small: Windows can call the proc from inside DispatchMessageW at any time, and the only shared state is the queue.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -58,8 +53,7 @@ impl Default for WindowConfig {
     }
 }
 
-/// State shared between the window proc and the owner. Single threaded: the
-/// proc always runs on the thread that created the window.
+/// State shared between the window proc and the owner. Single threaded: the proc always runs on the thread that created the window.
 struct WindowState {
     events: Vec<Event>,
     width: u32,
@@ -74,9 +68,7 @@ struct WindowState {
     /// Pending UTF-16 high surrogate from a previous WM_CHAR.
     high_surrogate: u16,
     minimized: bool,
-    /// Live copy of the frame setting. Held here because the window proc has to
-    /// answer WM_NCCALCSIZE, which arrives long before the application has a
-    /// chance to consult its own configuration.
+    /// Live copy of the frame setting. Held here because the window proc has to answer WM_NCCALCSIZE, which arrives long before the application has a chance to consult its own configuration.
     custom_frame: bool,
     cursor: HCURSOR,
     quit: bool,
@@ -127,8 +119,7 @@ impl Window {
             right: cfg.width as i32,
             bottom: cfg.height as i32,
         };
-        // A frameless window has no non-client area, so the requested client
-        // size is already the window size and adding a frame would enlarge it.
+        // A frameless window has no non-client area, so the requested client size is already the window size and adding a frame would enlarge it.
         if !cfg.custom_frame {
             unsafe { AdjustWindowRectEx(&mut rect, style, 0, ex_style) };
         }
@@ -181,13 +172,7 @@ impl Window {
             s.dpi_scale = dpi as f32 / USER_DEFAULT_SCREEN_DPI as f32;
         }
 
-        // The frame metrics are computed once at creation and cached, by the
-        // compositor as well as by the window manager, and the compositor draws
-        // the caption into a surface of its own. The handler that removes the
-        // frame therefore answers a calculation that has already happened, so
-        // the caption survives until one is requested. Requesting it here is
-        // what makes the frame correct on the first frame rather than on the
-        // first time the setting is touched.
+        // The frame metrics are computed once at creation and cached, by the compositor as well as by the window manager, and the compositor draws the caption into a surface of its own. The handler that removes the frame therefore answers a calculation that has already happened, so the caption survives until one is requested. Requesting it here is what makes the frame correct on the first frame rather than on the first time the setting is touched.
         if cfg.custom_frame {
             unsafe {
                 SetWindowPos(
@@ -206,8 +191,7 @@ impl Window {
             ShowWindow(hwnd, if cfg.maximized { SW_MAXIMIZE } else { SW_SHOWNORMAL });
         }
 
-        // Guarantee that the consumer sees an initial size event even if
-        // Windows did not send WM_SIZE before ShowWindow returned.
+        // Guarantee that the consumer sees an initial size event even if Windows did not send WM_SIZE before ShowWindow returned.
         let (w, h) = window.query_client_size();
         {
             let mut s = window.state.borrow_mut();
@@ -268,10 +252,7 @@ impl Window {
     }
 
     /// Switches the frame at run time.
-    ///
-    /// The frame is recomputed lazily, so the change only becomes visible after
-    /// the window is told its frame changed. That call reenters the proc with
-    /// WM_NCCALCSIZE, hence the borrow is released first.
+    /// The frame is recomputed lazily, so the change only becomes visible after the window is told its frame changed. That call reenters the proc with WM_NCCALCSIZE, hence the borrow is released first.
     pub fn set_custom_frame(&self, on: bool) {
         {
             let mut s = self.state.borrow_mut();
@@ -298,11 +279,7 @@ impl Window {
     }
 
     /// Hands the pointer to the system move loop.
-    ///
-    /// The caption is client area under a custom frame, so the move cannot be
-    /// started by the default handler. Releasing the capture first is required:
-    /// the loop takes its own, and a capture already held would make it exit at
-    /// once.
+    /// The caption is client area under a custom frame, so the move cannot be started by the default handler. Releasing the capture first is required: the loop takes its own, and a capture already held would make it exit at once.
     pub fn begin_move(&self) {
         unsafe {
             ReleaseCapture();
@@ -338,8 +315,7 @@ impl Window {
         (r.width().max(0) as u32, r.height().max(0) as u32)
     }
 
-    /// Drains the OS queue and moves translated events into out.
-    /// Returns false when a quit message was received.
+    /// Drains the OS queue and moves translated events into out. Returns false when a quit message was received.
     pub fn pump(&self, out: &mut Vec<Event>) -> bool {
         let mut msg = MSG::default();
         unsafe {
@@ -363,60 +339,16 @@ impl Window {
         unsafe { PostQuitMessage(0) };
     }
 
-    /// Puts text on the clipboard.
-    ///
-    /// Returns false when the clipboard is held by another application, which
-    /// is ordinary and transient: it is opened for the duration of one paste.
-    /// Retrying is left to the operator, because a loop here would block the
-    /// frame on another process for as long as that process cared to hold it.
-    pub fn set_clipboard_text(&self, text: &str) -> bool {
-        if text.is_empty() {
-            return false;
-        }
-        let wide = wide(text);
-        let bytes = wide.len() * std::mem::size_of::<u16>();
-
-        unsafe {
-            if OpenClipboard(self.hwnd) == 0 {
-                crate::log_warn!("app", "the clipboard is held by another application");
-                return false;
-            }
-
-            let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
-            if handle.is_null() {
-                CloseClipboard();
-                return false;
-            }
-            let target = GlobalLock(handle);
-            if target.is_null() {
-                GlobalFree(handle);
-                CloseClipboard();
-                return false;
-            }
-            std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, target as *mut u8, bytes);
-            GlobalUnlock(handle);
-
-            EmptyClipboard();
-            let placed = SetClipboardData(CF_UNICODETEXT, handle);
-            CloseClipboard();
-
-            // The system owns the block once it has been accepted, so releasing
-            // it here would release memory the next paste is about to read.
-            // Only the refusal path is ours to clean up.
-            if placed.is_null() {
-                GlobalFree(handle);
-                return false;
-            }
-        }
-        true
+    /// Clipboard access with this window as the owner of stored text.
+    pub fn clipboard(&self) -> super::clipboard::Clipboard {
+        super::clipboard::Clipboard::new(self.hwnd)
     }
 }
 
 impl Drop for Window {
     fn drop(&mut self) {
         if !self.hwnd.is_null() {
-            // Detach the state pointer first so a late message cannot touch
-            // freed memory during teardown.
+            // Detach the state pointer first so a late message cannot touch freed memory during teardown.
             unsafe {
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 DestroyWindow(self.hwnd);
@@ -427,15 +359,8 @@ impl Drop for Window {
 }
 
 /// Loads the embedded icon at the size the system asks for.
-///
-/// LoadIconW is not used because it only ever returns the large metric, and the
-/// class carries two slots for a reason: a thirty two pixel image scaled down to
-/// sixteen loses the strokes that distinguish one application from another in a
-/// row of taskbar buttons.
-///
-/// The handle is never released. The class outlives every window and is
-/// destroyed with the process, so freeing it would mean freeing it at a point
-/// where nothing can observe either outcome.
+/// LoadIconW is not used because it only ever returns the large metric, and the class carries two slots for a reason: a thirty two pixel image scaled down to sixteen loses the strokes that distinguish one application from another in a row of taskbar buttons.
+/// The handle is never released. The class outlives every window and is destroyed with the process, so freeing it would mean freeing it at a point where nothing can observe either outcome.
 fn load_app_icon(hinstance: HINSTANCE, small: bool) -> HICON {
     unsafe {
         let (cx, cy) = if small {
@@ -452,8 +377,7 @@ fn load_app_icon(hinstance: HINSTANCE, small: bool) -> HICON {
             LR_DEFAULTCOLOR,
         ) as HICON;
         if icon.is_null() {
-            // No resource, which is the case for a build made without the icon
-            // file. The system default is a worse picture and not a fault.
+            // No resource, which is the case for a build made without the icon file. The system default is a worse picture and not a fault.
             LoadIconW(std::ptr::null_mut(), IDI_APPLICATION)
         } else {
             icon
@@ -466,8 +390,7 @@ fn register_class(hinstance: HINSTANCE) -> Result<()> {
     let mut failed = 0u32;
     ATOM_ONCE.get_or_init(|| {
         let class = wide(CLASS_NAME);
-        // hbrBackground is null: the Vulkan swapchain owns every pixel and a
-        // background brush would flash on resize.
+        // hbrBackground is null: the Vulkan swapchain owns every pixel and a background brush would flash on resize.
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as UINT,
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS | CS_OWNDC,
@@ -502,8 +425,7 @@ fn register_class(hinstance: HINSTANCE) -> Result<()> {
 
 #[inline]
 fn modifiers() -> Modifiers {
-    // GetKeyState reflects the state at the time the current message was
-    // generated, which is what the event consumer expects.
+    // GetKeyState reflects the state at the time the current message was generated, which is what the event consumer expects.
     unsafe {
         Modifiers {
             shift: (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0,
@@ -540,10 +462,7 @@ fn map_key(vk: u32) -> Key {
     }
 }
 
-/// Capture bookkeeping deferred until the state borrow is released.
-/// SetCapture and ReleaseCapture send WM_CAPTURECHANGED synchronously, so
-/// calling them while the RefCell is borrowed would make the nested
-/// invocation fail its try_borrow_mut and drop the message.
+/// Capture bookkeeping deferred until the state borrow is released. SetCapture and ReleaseCapture send WM_CAPTURECHANGED synchronously, so calling them while the RefCell is borrowed would make the nested invocation fail its try_borrow_mut and drop the message.
 enum CaptureAction {
     None,
     Acquire,
@@ -551,8 +470,7 @@ enum CaptureAction {
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // The state pointer is installed on WM_NCCREATE, which is the first
-    // message a window receives.
+    // The state pointer is installed on WM_NCCREATE, which is the first message a window receives.
     if msg == WM_NCCREATE {
         let cs = lparam as *const CREATESTRUCTW;
         if !cs.is_null() {
@@ -567,9 +485,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
     }
     let cell = &*ptr;
 
-    // Nested messages can still arrive in paths that were not converted to
-    // the deferred pattern. Dropping such an event is better than panicking
-    // on a double borrow.
+    // Nested messages can still arrive in paths that were not converted to the deferred pattern. Dropping such an event is better than panicking on a double borrow.
     let mut state = match cell.try_borrow_mut() {
         Ok(s) => s,
         Err(_) => return DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -577,11 +493,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
 
     match msg {
         WM_NCCALCSIZE => {
-            // Returning the proposed rectangle unchanged makes the client area
-            // cover the whole window, which removes the caption and the border
-            // in one step. The maximized case is corrected in WM_GETMINMAXINFO,
-            // where the bounds are clamped to the work area so the window does
-            // not cover the taskbar.
+            // Returning the proposed rectangle unchanged makes the client area cover the whole window, which removes the caption and the border in one step. The maximized case is corrected in WM_GETMINMAXINFO, where the bounds are clamped to the work area so the window does not cover the taskbar.
             if !state.custom_frame || wparam == 0 {
                 drop(state);
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -591,9 +503,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
         }
 
         WM_NCHITTEST => {
-            // The whole window is client area, so every resize edge has to be
-            // reported here. Corners are tested first: a corner is inside two
-            // edge bands at once and the diagonal is the one an operator meant.
+            // The whole window is client area, so every resize edge has to be reported here. Corners are tested first: a corner is inside two edge bands at once and the diagonal is the one an operator meant.
             if !state.custom_frame {
                 drop(state);
                 return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -628,8 +538,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
         }
 
         WM_NCACTIVATE => {
-            // A negative region argument suppresses the non-client repaint the
-            // default handler would otherwise perform on every focus change.
+            // A negative region argument suppresses the non-client repaint the default handler would otherwise perform on every focus change.
             let custom = state.custom_frame;
             drop(state);
             if custom {
@@ -644,8 +553,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
         }
 
         WM_PAINT => {
-            // Rendering is driven by the main loop, not by paint messages.
-            // The region still has to be validated, DefWindowProc does it.
+            // Rendering is driven by the main loop, not by paint messages. The region still has to be validated, DefWindowProc does it.
             drop(state);
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
@@ -676,9 +584,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
         }
 
         WM_GETMINMAXINFO => {
-            // Enforce a usable minimum so the layout engine never receives a
-            // degenerate viewport. Reads are copied out first to keep the
-            // borrow checker happy and the intent obvious.
+            // Enforce a usable minimum so the layout engine never receives a degenerate viewport. Reads are copied out first to keep the borrow checker happy and the intent obvious.
             let scale = state.dpi_scale.max(0.5);
             let min_w = state.min_width;
             let min_h = state.min_height;
@@ -698,9 +604,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
                 }
                 (*mmi).ptMinTrackSize = POINT { x: r.width(), y: r.height() };
 
-                // A window with no non-client area is maximized to the full
-                // monitor rectangle by default, which covers the taskbar. The
-                // work area is the same bound the default frame would apply.
+                // A window with no non-client area is maximized to the full monitor rectangle by default, which covers the taskbar. The work area is the same bound the default frame would apply.
                 if custom {
                     let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                     let mut mi = MONITORINFO {
@@ -735,9 +639,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
             state.dpi_scale = scale;
             state.events.push(Event::DpiChanged { scale });
 
-            // Windows suggests a new rectangle that keeps the physical size.
-            // RECT is Copy, so the value is taken before the borrow is
-            // released and the pointer becomes uninteresting.
+            // Windows suggests a new rectangle that keeps the physical size. RECT is Copy, so the value is taken before the borrow is released and the pointer becomes uninteresting.
             let suggested = {
                 let r = lparam as *const RECT;
                 if r.is_null() { None } else { Some(*r) }
@@ -745,8 +647,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
             drop(state);
 
             if let Some(r) = suggested {
-                // Reenters this proc with WM_SIZE, which now finds the cell
-                // free and can record the new client size.
+                // Reenters this proc with WM_SIZE, which now finds the cell free and can record the new client size.
                 SetWindowPos(
                     hwnd,
                     std::ptr::null_mut(),
@@ -788,10 +689,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
             let mods = modifiers();
             state.events.push(Event::MouseMove { x, y, mods });
 
-            // WM_MOUSELEAVE is only delivered after an explicit request, and
-            // the request is one shot. TrackMouseEvent posts, never sends, so
-            // it cannot reenter, but the borrow is released anyway for
-            // uniformity.
+            // WM_MOUSELEAVE is only delivered after an explicit request, and the request is one shot. TrackMouseEvent posts, never sends, so it cannot reenter, but the borrow is released anyway for uniformity.
             let need_tracking = !state.tracking_mouse;
             if need_tracking {
                 state.tracking_mouse = true;
@@ -838,10 +736,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
             state.mouse_x = x;
             state.mouse_y = y;
 
-            // Capture keeps drag operations alive outside the client area,
-            // which matters for splitters and waterfall band edges. The
-            // counter tracks chorded presses so one extra button does not
-            // release the capture early.
+            // Capture keeps drag operations alive outside the client area, which matters for splitters and waterfall band edges. The counter tracks chorded presses so one extra button does not release the capture early.
             let action = if pressed {
                 let first = state.capture_count == 0;
                 state.capture_count += 1;
@@ -880,8 +775,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
         }
 
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            // Wheel coordinates are in screen space, unlike every other
-            // mouse message.
+            // Wheel coordinates are in screen space, unlike every other mouse message.
             let mut pt = POINT { x: lparam_x(lparam), y: lparam_y(lparam) };
             ScreenToClient(hwnd, &mut pt);
             let raw = hiword(wparam) as i16 as f32 / WHEEL_DELTA;
@@ -904,8 +798,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam
             let mods = modifiers();
             state.events.push(Event::Key { key: map_key(wparam as u32), pressed, repeat, mods });
 
-            // Alt combinations still go to DefWindowProc so system commands
-            // such as Alt+F4 keep working.
+            // Alt combinations still go to DefWindowProc so system commands such as Alt+F4 keep working.
             let system = msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP;
             drop(state);
             if system {

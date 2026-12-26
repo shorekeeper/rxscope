@@ -1,9 +1,5 @@
 //! Draw list construction.
-//!
-//! The GUI layer emits geometry into a DrawList and the renderer replays it.
-//! Commands are merged as long as the texture and the clip rectangle stay the
-//! same, so a full panel of solid rectangles ends up as one draw call.
-//!
+//! The GUI layer emits geometry into a DrawList and the renderer replays it. Commands are merged as long as the texture and the clip rectangle stay the same, so a full panel of solid rectangles ends up as one draw call.
 //! All coordinates are framebuffer pixels with the origin at the top left.
 
 use crate::render::texture::TextureId;
@@ -137,10 +133,7 @@ pub struct DrawList {
     /// Full surface, used as the base clip and to reset between frames.
     surface: Rect,
     /// Waterfall mapping, written into the push constants.
-    ///
-    /// Frame state rather than per command state, because there is one waterfall
-    /// and it is drawn once. Carrying it per command would put three floats in
-    /// every draw command to describe something only one of them reads.
+    /// Frame state rather than per command state, because there is one waterfall and it is drawn once. Carrying it per command would put three floats in every draw command to describe something only one of them reads.
     pub waterfall_store_span_db: f32,
     pub waterfall_display_span_db: f32,
     pub waterfall_inv_gamma: f32,
@@ -173,15 +166,13 @@ impl DrawList {
         self.current_clip = self.surface;
         self.current_texture = white;
         self.open_index = 0;
-        // Reset to a mapping that is arithmetically harmless, so a frame drawn
-        // before the waterfall has stated its own does not divide by nought.
+        // Reset to a mapping that is arithmetically harmless, so a frame drawn before the waterfall has stated its own does not divide by nought.
         self.waterfall_store_span_db = 1.0;
         self.waterfall_display_span_db = 1.0;
         self.waterfall_inv_gamma = 1.0;
     }
 
-    /// Closes the trailing command. Must be called before the list is handed
-    /// to the renderer.
+    /// Closes the trailing command. Must be called before the list is handed to the renderer.
     pub fn end(&mut self) {
         self.flush_command();
     }
@@ -208,8 +199,7 @@ impl DrawList {
         }
     }
 
-    /// Intersects with the active clip, so nested panels cannot draw outside
-    /// their parent.
+    /// Intersects with the active clip, so nested panels cannot draw outside their parent.
     pub fn push_clip(&mut self, rect: Rect) {
         self.flush_command();
         self.clip_stack.push(self.current_clip);
@@ -270,8 +260,7 @@ impl DrawList {
         );
     }
 
-    /// Sharp one pixel style border drawn as four rectangles. Corners are not
-    /// mitred, which matches the flat visual style.
+    /// Sharp one pixel style border drawn as four rectangles. Corners are not mitred, which matches the flat visual style.
     pub fn stroke_rect(&mut self, r: Rect, thickness: f32, color: Color) {
         if r.is_empty() || thickness <= 0.0 {
             return;
@@ -283,8 +272,7 @@ impl DrawList {
         self.fill_rect(Rect::new(r.right() - t, r.y + t, t, r.h - t * 2.0), color);
     }
 
-    /// Axis aligned separator. Rounded to whole pixels so a one pixel line
-    /// never lands between two texels and turns grey.
+    /// Axis aligned separator. Rounded to whole pixels so a one pixel line never lands between two texels and turns grey.
     pub fn hline(&mut self, x0: f32, x1: f32, y: f32, thickness: f32, color: Color) {
         let y = y.round();
         self.fill_rect(Rect::new(x0.round(), y, (x1 - x0).round(), thickness), color);
@@ -316,6 +304,41 @@ impl DrawList {
             color,
             Mode::Solid,
         );
+    }
+
+    /// Line whose long edges fade out over one pixel.
+    /// The fade is geometry: a core strip at full alpha between two fringe strips whose outer vertices are transparent, so the ordinary pipeline draws it and no multisampling is involved. The summed coverage across the line equals its thickness; a line thinner than a pixel keeps that by lowering its peak alpha instead of its width.
+    /// Both ends are extended by half the thickness, which closes the notch between consecutive segments of a chain. The ends are cut square.
+    pub fn line_aa(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, color: Color) {
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let length = (dx * dx + dy * dy).sqrt();
+        if !(length > 0.0001) || !length.is_finite() || thickness <= 0.0 || color.0[3] == 0 {
+            return;
+        }
+
+        let (ux, uy) = (dx / length, dy / length);
+        let half = thickness * 0.5;
+        let (inner, outer) = ((half - 0.5).max(0.0), half + 0.5);
+
+        let mut core = color.0;
+        core[3] = (core[3] as f32 * (thickness / (half + 0.5)).min(1.0)) as u8;
+        let mut clear = core;
+        clear[3] = 0;
+
+        // Four vertices across each end, from one transparent edge to the other, then three strips between neighbouring pairs.
+        let base = self.vertices.len() as u32;
+        let mode = Mode::Solid as u32;
+        let ends = [(x0 - ux * half, y0 - uy * half), (x1 + ux * half, y1 + uy * half)];
+        for (px, py) in ends {
+            for (offset, rgba) in [(outer, clear), (inner, core), (-inner, core), (-outer, clear)] {
+                let pos = [px - uy * offset, py + ux * offset];
+                self.vertices.push(Vertex { pos, uv: [0.0, 0.0], color: rgba, mode });
+            }
+        }
+        for strip in 0..3 {
+            let (a, b) = (base + strip, base + 4 + strip);
+            self.indices.extend_from_slice(&[a, b, b + 1, a, b + 1, a + 1]);
+        }
     }
 
     /// Textured quad. uv is in normalized texture coordinates.

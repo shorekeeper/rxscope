@@ -1,8 +1,5 @@
 //! Analysis window generation.
-//!
-//! All windows are the symmetric form, sampled over n minus one, which is what
-//! a spectrum display wants: the periodic form is meant for overlap add
-//! synthesis and biases the amplitude of a tone sitting on a bin centre.
+//! All windows are the symmetric form, sampled over n minus one, which is what a spectrum display wants: the periodic form is meant for overlap add synthesis and biases the amplitude of a tone sitting on a bin centre.
 
 use crate::config::settings::WindowFn;
 
@@ -35,8 +32,7 @@ pub fn build(kind: WindowFn, n: usize, beta: f32) -> Vec<f32> {
                 0.355768 - 0.487396 * x.cos() + 0.144232 * (2.0 * x).cos()
                     - 0.012604 * (3.0 * x).cos()
             }
-            // Flat top trades resolution for amplitude accuracy, which is what
-            // a calibration measurement needs.
+            // Flat top trades resolution for amplitude accuracy, which is what a calibration measurement needs.
             WindowFn::FlatTop => {
                 0.21557895 - 0.41663158 * x.cos() + 0.277263158 * (2.0 * x).cos()
                     - 0.083578947 * (3.0 * x).cos()
@@ -57,15 +53,12 @@ pub fn build(kind: WindowFn, n: usize, beta: f32) -> Vec<f32> {
     w
 }
 
-/// Sum of the coefficients. A windowed transform bin has to be divided by half
-/// of this to read a full scale sine as zero decibels.
+/// Sum of the coefficients. A windowed transform bin has to be divided by half of this to read a full scale sine as zero decibels.
 pub fn sum(w: &[f32]) -> f32 {
     w.iter().sum()
 }
 
-/// Modified Bessel function of the first kind, order zero, by its series. The
-/// term ratio falls fast enough that fifty terms cover every beta the interface
-/// allows.
+/// Modified Bessel function of the first kind, order zero, by its series. The term ratio falls fast enough that fifty terms cover every beta the interface allows.
 fn bessel_i0(x: f64) -> f64 {
     let mut sum = 1.0f64;
     let mut term = 1.0f64;

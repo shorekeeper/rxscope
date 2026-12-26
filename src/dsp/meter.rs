@@ -1,14 +1,7 @@
 //! Signal strength meter.
-//!
-//! The input is the root mean square level of the audio before the automatic
-//! gain control, in decibels relative to full scale. Attack and release are
-//! applied here rather than in the audio thread because the interface refresh
-//! rate is what the operator actually sees, and a meter that settles in the
-//! audio thread would then be resampled by the display anyway.
-//!
-//! The S unit mapping follows the amateur convention: six decibels per unit
-//! with S9 at a calibrated reference. The reference is a property of the
-//! receiver and the sound card wiring, so it lives in the configuration.
+//! Input: root mean square level of the audio ahead of any gain control, in dBFS.
+//! Ballistics: attack and release are applied here, once per display frame, which is the rate the reading is observed at.
+//! S units: six decibels per unit, S9 at a calibrated reference. The reference depends on the receiver and on the sound card wiring and is read from the configuration.
 
 use crate::config::settings::{MeterScale, MeterSettings};
 
@@ -35,8 +28,7 @@ impl SMeter {
         }
         let target = input_db + cfg.calibration_db;
 
-        // A single pole with a different coefficient in each direction gives
-        // the classic fast attack and slow release of an analogue meter.
+        // One pole with a separate time constant per direction: attack when rising, release when falling.
         let tau = if target > self.level_db { cfg.attack_ms } else { cfg.release_ms } * 0.001;
         let a = if tau <= 1e-6 { 1.0 } else { 1.0 - (-dt / tau).exp() };
         self.level_db += a.clamp(0.0, 1.0) * (target - self.level_db);
@@ -66,11 +58,8 @@ impl SMeter {
         self.peak_db
     }
 
-    /// Position of a level on the displayed scale, zero at the left end.
-    ///
-    /// The S scale is deliberately not linear across the whole width: the nine
-    /// units below S9 take sixty percent of it and the sixty decibels above S9
-    /// take the rest, which matches the printed scale of a receiver.
+    /// Position of a level on the displayed scale, nought at the left end.
+    /// S scale: S1 to S9 take 0.6 of the width and the 60 dB above S9 take the rest, as on a printed receiver scale.
     pub fn fraction(&self, db: f32, cfg: &MeterSettings) -> f32 {
         match cfg.scale {
             MeterScale::SUnits => {
@@ -82,8 +71,7 @@ impl SMeter {
                     (0.6 + (over / 60.0) * 0.4).clamp(0.6, 1.0)
                 }
             }
-            // S9 corresponds to fifty microvolts at fifty ohms, which is
-            // minus seventy three decibels relative to a milliwatt.
+            // S9 is 50 microvolts into 50 ohms, which is -73 dBm.
             MeterScale::Dbm => {
                 let dbm = db - cfg.s9_reference_dbfs - 73.0;
                 ((dbm + 121.0) / 108.0).clamp(0.0, 1.0)

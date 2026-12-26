@@ -1,21 +1,7 @@
 //! Interface declaration.
-//!
-//! Split from the application shell because the two answer different questions:
-//! the shell owns devices, timing and drawing, this module owns what the
-//! operator sees and touches. Nothing here holds state of its own. Every value
-//! it reads arrives through StatusInfo, every change it wants leaves through
-//! UiCommands, and the shell applies those after the declaration has finished.
-//!
-//! The deferral is not stylistic. The layout solver walks the tree the
-//! declaration built, so a setting mutated part way through would be read at two
-//! different values inside one frame, and a command that rebuilt a decoder would
-//! invalidate the status the rest of the panel is still formatting.
-//!
-//! The side panel is composed from sections listed per tab in the configuration.
-//! Each section appears on exactly one tab by default, and the tab names say
-//! what is on them. The settings tab is not composable and always carries the
-//! layout editor, which is what keeps a composition recoverable however badly it
-//! was edited.
+//! Split from the application shell because the two answer different questions: the shell owns devices, timing and drawing, this module owns what the operator sees and touches. Nothing here holds state of its own. Every value it reads arrives through StatusInfo, every change it wants leaves through UiCommands, and the shell applies those after the declaration has finished.
+//! The deferral is not stylistic. The layout solver walks the tree the declaration built, so a setting mutated part way through would be read at two different values inside one frame, and a command that rebuilt a decoder would invalidate the status the rest of the panel is still formatting.
+//! The side panel is composed from sections listed per tab in the configuration. Each section appears on exactly one tab by default, and the tab names say what is on them. The settings tab is not composable and always carries the layout editor, which is what keeps a composition recoverable however badly it was edited.
 
 use crate::config::settings::{
     AnchorMode, AudioBackend, CallsignSource, LogLevelCfg, MeterScale, PanelSection,
@@ -27,7 +13,7 @@ use crate::decode::channels::ChannelInfo;
 use crate::decode::{DecoderStatus, Mode};
 use crate::font::FontId;
 use crate::gui::layout::{Align, Style};
-use crate::gui::{Frame, TextAlign, WindowButton};
+use crate::gui::{Frame, Icon, TextAlign, WindowButton};
 use crate::platform::MouseButton;
 use crate::render::Color;
 use crate::rig::RigStatus;
@@ -38,8 +24,7 @@ use super::{DecodeView, Entry};
 
 use detent::{LinkState, Signal};
 
-/// Tags of the areas the application draws itself. Declared here because this
-/// module reserves them and the shell only fills them in.
+/// Tags of the areas the application draws itself. Declared here because this module reserves them and the shell only fills them in.
 pub const TAG_SPECTRUM: u32 = 1;
 pub const TAG_WATERFALL: u32 = 2;
 pub const TAG_DECODE: u32 = 3;
@@ -47,32 +32,22 @@ pub const TAG_METER: u32 = 4;
 /// Scrub bar of the replay tab.
 pub const TAG_TIMELINE: u32 = 5;
 
-/// Bounds of the keying detector width, shared with the drag gesture so the
-/// slider and the pointer cannot disagree about the limits.
+/// Bounds of the keying detector width, shared with the drag gesture so the slider and the pointer cannot disagree about the limits.
 pub const BANDWIDTH_MIN_HZ: f32 = 20.0;
 pub const BANDWIDTH_MAX_HZ: f32 = 1000.0;
 
 /// Largest magnification of the display.
-///
-/// Sixty four brings a twelve kilohertz span down to under two hundred hertz,
-/// which separates two carriers a few hertz apart. Beyond that the transform
-/// resolution is reached and further magnification only widens the pixels.
+/// Sixty four brings a twelve kilohertz span down to under two hundred hertz, which separates two carriers a few hertz apart. Beyond that the transform resolution is reached and further magnification only widens the pixels.
 pub const ZOOM_MAX: f32 = 64.0;
 
 /// Rates a converter is likely to accept.
-///
-/// Nought is a request to follow the device rather than a rate, which is the
-/// ordinary case on the shared path where the mix format is handed back
-/// whatever was asked for.
+/// Nought is a request to follow the device rather than a rate, which is the ordinary case on the shared path where the mix format is handed back whatever was asked for.
 const DEVICE_RATES: [u32; 12] = [
     0, 8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000,
 ];
 
 /// Rates the processing path is offered.
-///
-/// The top of the list matches the top of the device list, because a quadrature
-/// input is two sided and a path running at half the converter rate throws away
-/// half the band before anything sees it.
+/// The top of the list matches the top of the device list, because a quadrature input is two sided and a path running at half the converter rate throws away half the band before anything sees it.
 const DSP_RATES: [u32; 10] = [
     8_000, 12_000, 16_000, 24_000, 32_000, 44_100, 48_000, 96_000, 176_400, 192_000,
 ];
@@ -81,21 +56,13 @@ const DSP_RATES: [u32; 10] = [
 const FFT_SIZES: [u32; 8] = [256, 512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768];
 
 /// Bounds of the side panel, in logical units.
-///
-/// The floor is what the widest settings row needs before its label column hits
-/// its own floor and the control beside it collapses. The ceiling is a fraction
-/// of the window rather than a constant, because the panel competes with the
-/// spectrum for width and the spectrum is the reason the application exists.
+/// The floor is what the widest settings row needs before its label column hits its own floor and the control beside it collapses. The ceiling is a fraction of the window rather than a constant, because the panel competes with the spectrum for width and the spectrum is the reason the application exists.
 pub const SIDE_PANEL_MIN: f32 = 240.0;
 pub const SIDE_PANEL_MAX: f32 = 900.0;
 pub const SIDE_PANEL_MAX_FRACTION: f32 = 0.45;
 
 /// Tab strip.
-///
-/// The first four are composable and index the configuration lists directly.
-/// The last two are fixed: one configures the panel, including the composition
-/// of the other four, and one owns the recording, which is a mode of the
-/// application rather than a group of settings.
+/// The first four are composable and index the configuration lists directly. The last two are fixed: one configures the panel, including the composition of the other four, and one owns the recording, which is a mode of the application rather than a group of settings.
 const TAB_KEYS: [&str; PANEL_TABS + 2] = [
     "panel.receive",
     "panel.audio",
@@ -109,83 +76,76 @@ const TAB_KEYS: [&str; PANEL_TABS + 2] = [
 pub const TAB_SETTINGS: usize = PANEL_TABS;
 pub const TAB_REPLAY: usize = PANEL_TABS + 1;
 
+/// Pages of the settings tab, as the keys of their captions. One page is declared at a time: the tab holds some ninety rows, and a single scroll of all of them hides the layout editor two screens down.
+const SETTINGS_PAGES: [&str; 5] =
+    ["group.application", "group.appearance", "group.data_area", "group.layout", "group.deviations"];
+
+/// Accents the appearance page offers. Any other colour is stated in the configuration file; the sample shows it whether or not it is listed.
+const ACCENTS: [Color; 6] = [
+    Color::hex(0x2F81F7),
+    Color::hex(0x4A9EFF),
+    Color::hex(0x5DBE8B),
+    Color::hex(0xE5775A),
+    Color::hex(0xB48EDE),
+    Color::hex(0xD7C46A),
+];
+
 /// Positions the operator picked in the lists.
-///
-/// Held together because they are interface position rather than configuration:
-/// they say which entry is highlighted, and the configuration only changes once
-/// the shell applies the corresponding command.
+/// Held together because they are interface position rather than configuration: they say which entry is highlighted, and the configuration only changes once the shell applies the corresponding command.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Selections {
     pub device: usize,
     pub monitor: usize,
     pub profile: usize,
     pub port: usize,
+    /// Page of the settings tab on screen, an index into the page list.
+    pub settings_page: usize,
 }
 
 /// One row of the band panel.
-///
-/// Formatted by the shell rather than here, because the frequency has to be
-/// grouped the way the readout groups it and that arithmetic already lives
-/// there. The raw value travels with it so the row can be a target as well as a
-/// statement.
+/// Formatted by the shell rather than here, because the frequency has to be grouped the way the readout groups it and that arithmetic already lives there. The raw value travels with it so the row can be a target as well as a statement.
 #[derive(Debug, Clone)]
 pub struct StationRow {
     pub hz: i64,
     pub frequency: String,
     pub text: String,
-    /// True while the entry falls inside the receiver passband, which is what
-    /// separates a station being worked from one merely visible.
+    /// True while the entry falls inside the receiver passband, which is what separates a station being worked from one merely visible.
     pub inside: bool,
 }
 
 /// One station as the spot list shows it.
-///
-/// Formatted by the shell for the same reason a station row is: the frequency
-/// has to be grouped the way the readout groups it, and the age has to be
-/// computed against the same clock the retirement uses.
+/// Formatted by the shell for the same reason a station row is: the frequency has to be grouped the way the readout groups it, and the age has to be computed against the same clock the retirement uses.
 #[derive(Debug, Clone)]
 pub struct SpotRow {
     pub frequency: String,
     /// Call, country, signal and age, already laid out in columns.
     pub detail: String,
     /// True when the entry rests on more than a single sighting of a token.
-    ///
-    /// Colour rather than a printed figure. The row already carries four
-    /// numbers, and what the operator needs from the fifth is a yes or a no.
+    /// Colour rather than a printed figure. The row already carries four numbers, and what the operator needs from the fifth is a yes or a no.
     pub confident: bool,
-    /// True when a frequency on the air is known, without which there is
-    /// nowhere to tune to.
+    /// True when a frequency on the air is known, without which there is nowhere to tune to.
     pub tunable: bool,
 }
 
 /// One segment as the replay list shows it.
-///
-/// Formatted by the shell for the same reason a station row is: the arithmetic
-/// that turns blocks into a duration belongs beside the format that defines a
-/// block, and the panel is declared every frame.
+/// Formatted by the shell for the same reason a station row is: the arithmetic that turns blocks into a duration belongs beside the format that defines a block, and the panel is declared every frame.
 #[derive(Debug, Clone)]
 pub struct SegmentRow {
     pub name: String,
     /// Duration and size, already formatted.
     pub detail: String,
-    /// False when the file could not be read as a segment. Listed rather than
-    /// hidden, so an operator whose recording will not open is told which file
-    /// is at fault instead of finding it missing.
+    /// False when the file could not be read as a segment. Listed rather than hidden, so an operator whose recording will not open is told which file is at fault instead of finding it missing.
     pub usable: bool,
 }
 
 /// One frame of a receiver filter drag.
-///
-/// A named structure rather than a tuple because the third field decides what
-/// the first two mean, and a caller reading a bare pair of booleans would have
-/// to remember which is which.
+/// A named structure rather than a tuple because the third field decides what the first two mean, and a caller reading a bare pair of booleans would have to remember which is which.
 #[derive(Debug, Clone, Copy)]
 pub struct FilterDrag {
     /// Position on the display, nought to one.
     pub fraction: f32,
     pub started: bool,
-    /// True when the whole band moves and keeps its width, rather than one edge
-    /// moving and changing it.
+    /// True when the whole band moves and keeps its width, rather than one edge moving and changing it.
     pub whole_band: bool,
 }
 
@@ -209,8 +169,7 @@ pub struct StatusInfo<'a> {
     pub channels: &'a [ChannelInfo],
     pub languages: &'a [&'a str],
     pub language_index: usize,
-    /// True when the selected endpoint is recorded through the loopback path,
-    /// which rules out exclusive mode.
+    /// True when the selected endpoint is recorded through the loopback path, which rules out exclusive mode.
     pub loopback: bool,
     /// True when the selected entry is the one that follows the system default.
     pub default_device: bool,
@@ -225,9 +184,7 @@ pub struct StatusInfo<'a> {
     /// Threads the transform section resolved to.
     pub worker_threads: u32,
     /// Times a failed device or link was brought back on its own.
-    ///
-    /// Reported because a receiver that quietly restarts itself is a cable that
-    /// wants replacing, and papering over it silently would hide exactly that.
+    /// Reported because a receiver that quietly restarts itself is a cable that wants replacing, and papering over it silently would hide exactly that.
     pub audio_recoveries: u32,
     pub rig_recoveries: u32,
     pub log_lines: usize,
@@ -237,10 +194,7 @@ pub struct StatusInfo<'a> {
     pub nyquist_hz: f32,
     pub bin_hz: f32,
     /// Lines the transform is producing, per second.
-    ///
-    /// The rate that resulted rather than the one that was requested. The two
-    /// differ whenever the overlap setting is the binding constraint, and from
-    /// the two controls alone there is no way to tell which of them is acting.
+    /// The rate that resulted rather than the one that was requested. The two differ whenever the overlap setting is the binding constraint, and from the two controls alone there is no way to tell which of them is acting.
     pub line_rate: f32,
     /// Frequency under the pointer, when it rests on the display.
     pub cursor_hz: Option<f32>,
@@ -250,18 +204,14 @@ pub struct StatusInfo<'a> {
     pub view_span_hz: f32,
     /// True when the whole representable span is on screen.
     pub view_full: bool,
-    /// True when the audio is drawn right to left, which is what the lower
-    /// sideband needs for the frequency axis to ascend.
+    /// True when the audio is drawn right to left, which is what the lower sideband needs for the frequency axis to ascend.
     pub mirrored: bool,
     /// Audio frequency the view is kept around, which is not the dial.
     pub working_hz: f32,
     /// Largest side panel width the window allows, in logical units.
     pub side_panel_max: f32,
     /// Smallest width the current wording fits in.
-    ///
-    /// Measured rather than stated: the drag has to refuse a width that would
-    /// cut the captions, and only the widget system knows how wide they came
-    /// out in the language that is loaded.
+    /// Measured rather than stated: the drag has to refuse a width that would cut the captions, and only the widget system knows how wide they came out in the language that is loaded.
     pub side_panel_min: f32,
     /// Height of the whole surface, for the splitter arithmetic.
     pub height: f32,
@@ -272,8 +222,7 @@ pub struct StatusInfo<'a> {
     pub listen_band: Option<(f32, f32)>,
     /// True when the selected pair would feed the output back into the input.
     pub feedback: bool,
-    /// True while the window occupies the work area, so the chrome button can
-    /// show the correct command.
+    /// True while the window occupies the work area, so the chrome button can show the correct command.
     pub window_maximized: bool,
     /// Condition of the recorder.
     pub recorder: RecorderStatus,
@@ -285,9 +234,7 @@ pub struct StatusInfo<'a> {
     pub replay_block_seconds: f64,
     /// Segments on disk, oldest first.
     pub segments: &'a [SegmentRow],
-    /// Whole directory, formatted. A borrow like every other text in this
-    /// structure, so the shell keeps the buffer and the declaration does not
-    /// allocate one per frame.
+    /// Whole directory, formatted. A borrow like every other text in this structure, so the shell keeps the buffer and the declaration does not allocate one per frame.
     pub segments_total: &'a str,
     /// Condition of the transceiver link.
     pub rig: RigStatus,
@@ -317,9 +264,7 @@ pub struct StatusInfo<'a> {
     /// Difference between the pointer and that point.
     pub reference_delta_hz: Option<f32>,
     /// Settings that differ from the values the build ships with.
-    ///
-    /// Refreshed on a timer by the shell and only while the tab that shows it is
-    /// open, so the comparison never lands on a frame that is drawing a spectrum.
+    /// Refreshed on a timer by the shell and only while the tab that shows it is open, so the comparison never lands on a frame that is drawing a spectrum.
     pub deviations: &'a [String],
     /// Prefixes and countries the database holds, nought when none is loaded.
     pub prefix_count: usize,
@@ -327,10 +272,7 @@ pub struct StatusInfo<'a> {
     /// Channels the capture device delivers.
     pub device_channels: u32,
     /// True when the signal is complex from the input to the ear.
-    ///
-    /// Decides three things the panel has to state consistently: whether a
-    /// filter edge may go below nought, whether the lower sideband preset is
-    /// mirrored, and whether the sideband setting means anything at all.
+    /// Decides three things the panel has to state consistently: whether a filter edge may go below nought, whether the lower sideband preset is mirrored, and whether the sideband setting means anything at all.
     pub complex_signal: bool,
     /// Audio frequency of the middle of the receiver passband.
     pub receiver_listen_hz: f32,
@@ -347,11 +289,7 @@ pub struct UiCommands {
     pub stop_audio: bool,
     pub clear_log: bool,
     /// Audio frequency of a decoded line the operator clicked.
-    ///
-    /// A frequency rather than a fraction, unlike every other tuning request
-    /// here: a decoded line records where it came from, so nothing has to be
-    /// converted through the axis and nothing can be lost if the view moved
-    /// between the reception and the click.
+    /// A frequency rather than a fraction, unlike every other tuning request here: a decoded line records where it came from, so nothing has to be converted through the axis and nothing can be lost if the view moved between the reception and the click.
     pub decode_tune_hz: Option<f32>,
     /// Copy the decoded text the filter admits.
     pub copy_decode: bool,
@@ -363,9 +301,7 @@ pub struct UiCommands {
     /// Reread the prefix database and the operator maintained list.
     pub reload_callsigns: bool,
     /// Frequency or band name the operator typed.
-    ///
-    /// The text rather than a parsed value, because a band name is not a
-    /// frequency and deciding what to do with one needs the band stack.
+    /// The text rather than a parsed value, because a band name is not a frequency and deciding what to do with one needs the band stack.
     pub tune_typed: Option<String>,
     /// Band the operator pressed, by its position in the list.
     pub tune_band: Option<usize>,
@@ -378,20 +314,14 @@ pub struct UiCommands {
     pub store_view: bool,
     pub recall_view: bool,
     /// Position on the display the operator is pointing at, nought to one.
-    ///
-    /// A fraction rather than a frequency, because the conversion needs the axis
-    /// and the axis needs the transceiver, neither of which the panel has.
-    ///
-    /// The keying gesture carries whether the press just happened, because what
-    /// it grabbed is decided then and held for the rest of the drag.
+    /// A fraction rather than a frequency, because the conversion needs the axis and the axis needs the transceiver, neither of which the panel has.
+    /// The keying gesture carries whether the press just happened, because what it grabbed is decided then and held for the rest of the drag.
     pub channel_drag: Option<(f32, bool)>,
     pub rig_tune_fraction: Option<f32>,
     /// Position the operator picked as the receiver tuning point.
     pub receiver_tune_fraction: Option<f32>,
     pub bandwidth_fraction: Option<f32>,
-    /// Width the operator typed or dragged in the panel, for the focused
-    /// channel. Separate from the fraction above, which is a position on the
-    /// display and has to be turned into a width through the axis.
+    /// Width the operator typed or dragged in the panel, for the focused channel. Separate from the fraction above, which is a position on the display and has to be turned into a width through the axis.
     pub channel_width_hz: Option<f32>,
     /// Receiver filter dragged on the display.
     pub filter_drag: Option<FilterDrag>,
@@ -422,9 +352,7 @@ pub struct UiCommands {
     /// Export one segment, by its position in the list.
     pub export_segment: Option<usize>,
 
-    /// Replay. The whole directory is opened rather than one file: the
-    /// timeline spans the segments, and a seek across a boundary is what makes
-    /// a cyclic recording browsable at all.
+    /// Replay. The whole directory is opened rather than one file: the timeline spans the segments, and a seek across a boundary is what makes a cyclic recording browsable at all.
     pub open_replay: bool,
     pub close_replay: bool,
     pub replay_play: Option<bool>,
@@ -435,18 +363,13 @@ pub struct UiCommands {
     /// Jump to the newest block.
     pub replay_live: bool,
     /// Playback rate, as a multiple of real time.
-    ///
-    /// Deliberately not carried into the settings. A playback rate is a
-    /// property of the session rather than of the receiver, and one restored on
-    /// the next start would surprise an operator who set it once to pick apart
-    /// a single character.
+    /// Deliberately not carried into the settings. A playback rate is a property of the session rather than of the receiver, and one restored on the next start would surprise an operator who set it once to pick apart a single character.
     pub replay_speed: Option<f32>,
     /// Wait at the newest block instead of stopping.
     pub replay_follow: Option<bool>,
     /// Return to the start instead of stopping.
     pub replay_loop: Option<bool>,
-    /// Window chrome. Only meaningful while the application draws its own
-    /// frame; with the system frame these are never raised.
+    /// Window chrome. Only meaningful while the application draws its own frame; with the system frame these are never raised.
     pub window_drag: bool,
     pub window_minimize: bool,
     pub window_toggle_max: bool,
@@ -498,19 +421,9 @@ pub fn build(
 }
 
 /// Caption strip.
-///
-/// One row carries three things that would otherwise need three: the tab strip,
-/// the commands, and the window chrome. Merging them is what removes the system
-/// caption without spending a second row of height on a replacement.
-///
-/// The drag zone is whatever the row has left over. That is a layout answer to
-/// a question the window proc cannot answer: with a custom frame the whole
-/// client area reports as client, so the only thing that separates a handle
-/// from a button is which of them the layout put there.
-///
-/// The zone shrinks as well as grows. A translation can make the tab captions
-/// wider than the window, and without the shrink the free space goes negative
-/// and the last button is pushed off the edge where nothing can reach it.
+/// One row carries three things that would otherwise need three: the tab strip, the commands, and the window chrome. Merging them is what removes the system caption without spending a second row of height on a replacement.
+/// The drag zone is whatever the row has left over. That is a layout answer to a question the window proc cannot answer: with a custom frame the whole client area reports as client, so the only thing that separates a handle from a button is which of them the layout put there.
+/// The zone shrinks as well as grows. A translation can make the tab captions wider than the window, and without the shrink the free space goes negative and the last button is pushed off the edge where nothing can reach it.
 fn caption_bar(
     f: &mut Frame<'_>,
     settings: &mut Settings,
@@ -528,22 +441,15 @@ fn caption_bar(
     );
 
     if custom {
-        // Application name, where the system caption used to put it. Not a
-        // localization key: a proper noun is the same in every language, and
-        // routing it through the catalogue would invite a translation of it.
-        //
-        // Fixed width rather than shrinking. Seven characters cost less than the
-        // gap beside them, and it is the one thing on the strip that never
-        // changes, so it is the wrong thing to compress when a translation makes
-        // the tabs wide.
+        // Application name, where the system caption used to put it. Not a localization key: a proper noun is the same in every language, and routing it through the catalogue would invite a translation of it.
+        // Fixed width rather than shrinking. Seven characters cost less than the gap beside them, and it is the one thing on the strip that never changes, so it is the wrong thing to compress when a translation makes the tabs wide.
         f.gap(f.ui.theme.padding);
         let color = f.ui.theme.text;
         f.label_styled("RXScope v1.35 / ", color, FontId::Ui, TextAlign::Left, Style::row());
         f.separator_vertical();
     }
 
-    // Selecting a tab reveals the panel. The settings tab in particular has no
-    // meaning without it: it is the tab that configures the panel.
+    // Selecting a tab reveals the panel. The settings tab in particular has no meaning without it: it is the tab that configures the panel.
     if f.tabs("toolbar", tab, &TAB_KEYS) {
         settings.ui.show_settings_panel = true;
     }
@@ -562,24 +468,23 @@ fn caption_bar(
         f.spacer(1.0);
     }
 
-    if f.button(if status.audio_running { "action.stop" } else { "action.start" }) {
+    // The commands of the strip are flat, as the tabs and the window buttons beside them are: three bordered boxes side by side read as one block.
+    if f.button_flat(if status.audio_running { "action.stop" } else { "action.start" }) {
         if status.audio_running {
             cmd.stop_audio = true;
         } else {
             cmd.start_audio = true;
         }
     }
-    if f.button("action.clear") {
+    if f.button_flat("action.clear") {
         cmd.clear_log = true;
     }
-    if f.button("action.panel") {
+    if f.button_flat("action.panel") {
         settings.ui.show_settings_panel = !settings.ui.show_settings_panel;
     }
 
     if custom {
-        // Flush against the right edge: a gap there reads as a misalignment
-        // rather than as spacing, because the window border used to be exactly
-        // where the gap now is.
+        // Flush against the right edge: a gap there reads as a misalignment rather than as spacing, because the window border used to be exactly where the gap now is.
         f.gap(f.ui.theme.gap);
         if f.window_button("win.min", WindowButton::Minimize) {
             cmd.window_minimize = true;
@@ -615,8 +520,7 @@ fn display_area(
 ) {
     f.begin(Style::column().grow(1.0));
 
-    // Trace above history, both inside one panel so the frequency axis is
-    // shared and a click means the same thing in either.
+    // Trace above history, both inside one panel so the frequency axis is shared and a click means the same thing in either.
     f.begin_panel("panel.waterfall", Style::column().grow(1.0).min_h(f.ui.m(120.0)));
     if settings.waterfall.spectrum_visible {
         f.custom(
@@ -627,31 +531,11 @@ fn display_area(
     f.custom(TAG_WATERFALL, Style::row().grow(1.0));
     f.end_panel();
 
-    // Four gestures over one surface, separated by button and by modifier
-    // rather than by region, because a region a gesture belongs to would have
-    // to be visible and there is nothing to draw it on.
-    //
-    // Left: selecting a signal. In the receiver mode that means the tuning
-    // point, which is the only control that reaches it; in the skimmer it means
-    // pointing a keying detector, which is the only way to place one when
-    // several channels are allowed. Either way the control key swaps in moving
-    // the transceiver instead, and click_tunes states which of the two a plain
-    // click carries. A request the transceiver cannot carry out falls through
-    // to the local intention rather than being dropped: a display that ignores
-    // a click cannot be told from one that is not listening.
-    //
-    // Right: the passband, which is a different thing in each mode. One
-    // detector width in the skimmer, two edges around the tuning point in the
-    // receiver, and shift there moves both together, which changes what
-    // survives without changing the pitch of what does.
-    //
-    // Middle: panorama. Wheel: magnification about the pointer, which is where
-    // an operator expects it and the only place that keeps the signal they are
-    // looking at under the cursor.
-    //
-    // Positions travel as fractions. Turning one into a frequency needs the
-    // axis, which needs the transceiver and the quadrature setting, and neither
-    // belongs here.
+    // Four gestures over one surface, separated by button and by modifier rather than by region, because a region a gesture belongs to would have to be visible and there is nothing to draw it on.
+    // Left: selecting a signal. In the receiver mode that means the tuning point, which is the only control that reaches it; in the skimmer it means pointing a keying detector, which is the only way to place one when several channels are allowed. Either way the control key swaps in moving the transceiver instead, and click_tunes states which of the two a plain click carries. A request the transceiver cannot carry out falls through to the local intention rather than being dropped: a display that ignores a click cannot be told from one that is not listening.
+    // Right: the passband, which is a different thing in each mode. One detector width in the skimmer, two edges around the tuning point in the receiver, and shift there moves both together, which changes what survives without changing the pitch of what does.
+    // Middle: panorama. Wheel: magnification about the pointer, which is where an operator expects it and the only place that keeps the signal they are looking at under the cursor.
+    // Positions travel as fractions. Turning one into a frequency needs the axis, which needs the transceiver and the quadrature setting, and neither belongs here.
     for tag in [TAG_SPECTRUM, TAG_WATERFALL] {
         if let Some((x, notches)) = f.ui.custom_wheel(tag) {
             cmd.zoom_at = Some((x, notches));
@@ -659,19 +543,10 @@ fn display_area(
         if let Some(drag) = f.ui.custom_drag(tag, MouseButton::Middle) {
             cmd.pan_drag = Some((drag.x, drag.started));
         }
-        // The left button is read as a drag rather than as a click, and a click
-        // is the first frame of one. That is what lets the same gesture select a
-        // channel and then move it: the press decides what was grabbed and the
-        // frames after it carry the pointer.
+        // The left button is read as a drag rather than as a click, and a click is the first frame of one. That is what lets the same gesture select a channel and then move it: the press decides what was grabbed and the frames after it carry the pointer.
         if let Some(drag) = f.ui.custom_drag(tag, MouseButton::Left) {
-            // Shift places the measurement reference instead of tuning. The
-            // fifth gesture on one surface, and the only modifier left: shift
-            // with the right button already moves the whole passband, and the
-            // two cannot be confused because they are different buttons.
-            //
-            // On the press alone: a reference that followed the pointer would
-            // state a difference against wherever the pointer is, which is
-            // nought.
+            // Shift places the measurement reference instead of tuning. The fifth gesture on one surface, and the only modifier left: shift with the right button already moves the whole passband, and the two cannot be confused because they are different buttons.
+            // On the press alone: a reference that followed the pointer would state a difference against wherever the pointer is, which is nought.
             if drag.mods.shift {
                 if drag.started {
                     cmd.mark_reference = Some(drag.x);
@@ -679,14 +554,7 @@ fn display_area(
                 continue;
             }
 
-            // The local target differs by mode, and in the receiver mode it
-            // exists only for a complex signal and only while independent
-            // tuning is allowed. Demodulated audio has no tuning point, because
-            // the transceiver already tuned; a locked tuning point is an
-            // operator decision that the receiver follows the dial. Where there
-            // is no local target the gesture goes to the transceiver instead of
-            // vanishing, and where there is no transceiver either it still
-            // travels, so the application can say why nothing happened.
+            // The local target differs by mode, and in the receiver mode it exists only for a complex signal and only while independent tuning is allowed. Demodulated audio has no tuning point, because the transceiver already tuned; a locked tuning point is an operator decision that the receiver follows the dial. Where there is no local target the gesture goes to the transceiver instead of vanishing, and where there is no transceiver either it still travels, so the application can say why nothing happened.
             let ctrl = drag.mods.ctrl;
             let wants_rig = settings.rig.click_tunes != ctrl;
             let local_possible = if settings.sdr_mode() {
@@ -696,10 +564,7 @@ fn display_area(
             };
 
             if (wants_rig || !local_possible) && status.rig_can_tune {
-                // The dial moves on the press alone. A transceiver answers one
-                // request per polling pass, so a drag would queue a frequency
-                // per frame and the radio would still be arriving at the first
-                // of them when the gesture ended.
+                // The dial moves on the press alone. A transceiver answers one request per polling pass, so a drag would queue a frequency per frame and the radio would still be arriving at the first of them when the gesture ended.
                 if drag.started {
                     cmd.rig_tune_fraction = Some(drag.x);
                 }
@@ -723,19 +588,12 @@ fn display_area(
         }
     }
 
-    // Two occupants of one area, chosen by the mode, and neither when the
-    // operator has handed the space back to the display. Decoded text is what
-    // the skimmer produces and there is none in the receiver mode, where the
-    // decoders are not fed at all; an empty panel there would reserve a third
-    // of the window for nothing.
+    // Two occupants of one area, chosen by the mode, and neither when the operator has handed the space back to the display. Decoded text is what the skimmer produces and there is none in the receiver mode, where the decoders are not fed at all; an empty panel there would reserve a third of the window for nothing.
     let lower = settings.sdr_mode() || settings.ui.show_decode_log;
 
-    // The splitter is declared only when something sits below it. A handle that
-    // separates one area from nothing is a handle that does nothing, and it
-    // still takes a row of height and still reports a drag.
+    // The splitter is declared only when something sits below it. A handle that separates one area from nothing is a handle that does nothing, and it still takes a row of height and still reports a drag.
     if lower {
-        // The drag is a fraction of the usable height, which is the window
-        // minus the two fixed strips.
+        // The drag is a fraction of the usable height, which is the window minus the two fixed strips.
         let usable = (status.height - caption_h - status_h).max(1.0);
         let dy = f.splitter("decode_split", false);
         if dy != 0.0 {
@@ -754,14 +612,8 @@ fn display_area(
 }
 
 /// Decoded text, with the two controls that make a few thousand lines usable.
-///
-/// A filter and a scroll position. Without them the panel is a window onto the
-/// newest dozen lines and everything above them is unreachable, which for a
-/// skimmer is almost everything it produced.
-///
-/// The chrome sits above the text rather than below it, because the text is laid
-/// out from the bottom upwards: controls under it would move every time a line
-/// arrived.
+/// A filter and a scroll position. Without them the panel is a window onto the newest dozen lines and everything above them is unreachable, which for a skimmer is almost everything it produced.
+/// The chrome sits above the text rather than below it, because the text is laid out from the bottom upwards: controls under it would move every time a line arrived.
 fn decode_panel(
     f: &mut Frame<'_>,
     settings: &Settings,
@@ -779,10 +631,13 @@ fn decode_panel(
             .min_h(f.ui.m(80.0)),
     );
 
-    f.text_edit("field.decode.filter", &mut view.filter);
-
+    // The filter and its commands share one row, so the text below keeps the height a second row would take. An empty filter shows its own caption.
+    let h = f.ui.m(f.ui.theme.row_height);
+    let caption = f.ui.tr("field.decode.filter").to_string();
     f.begin(Style::row().gap(gap).align(Align::Center));
-    if f.button("action.copy") {
+    let field = Style::row().grow(1.0).shrink(1.0).min_w(f.ui.m(60.0)).height_px(h);
+    f.text_line("field.decode.filter", &mut view.filter, &caption, field);
+    if f.icon_button("copy", Icon::Copy) {
         cmd.copy_decode = true;
     }
     f.begin_disabled(view.scroll == 0);
@@ -790,19 +645,14 @@ fn decode_panel(
         cmd.decode_newest = true;
     }
     f.end_disabled();
-    f.spacer(1.0);
-    // The held position is stated only while it is held. A permanent reading of
-    // nought would be noise, and its absence is what says the panel is showing
-    // the newest line.
+    // The held position is stated only while it is held. A permanent reading of nought would be noise, and its absence is what says the panel is showing the newest line.
     if view.scroll > 0 {
         let held = format!("{} {}", view.scroll, f.ui.tr("status.held"));
         f.label_dim(&held);
     }
     f.end();
 
-    // Shown while there is nothing to read, which is the one moment the space
-    // costs nothing and the one moment an operator is looking for what the
-    // panel does.
+    // Shown while there is nothing to read, which is the one moment the space costs nothing and the one moment an operator is looking for what the panel does.
     if status.log_lines == 0 {
         f.hint("hint.decode_scroll");
     }
@@ -812,10 +662,7 @@ fn decode_panel(
 }
 
 /// Band information, where the decoded text goes in the other mode.
-///
-/// Collapsible, because it is reference rather than traffic: an operator
-/// consults it on arriving at a band and then wants the height back for the
-/// waterfall. Folded it costs one row.
+/// Collapsible, because it is reference rather than traffic: an operator consults it on arriving at a band and then wants the height back for the waterfall. Folded it costs one row.
 fn band_panel(
     f: &mut Frame<'_>,
     settings: &mut Settings,
@@ -827,9 +674,7 @@ fn band_panel(
             .basis_percent(settings.ui.decode_panel_fraction)
             .min_h(f.ui.m(80.0))
     } else {
-        // Folded to the header alone. Stated as a height rather than by
-        // omitting the panel, so the splitter above keeps something to separate
-        // and does not jump to the window edge.
+        // Folded to the header alone. Stated as a height rather than by omitting the panel, so the splitter above keeps something to separate and does not jump to the window edge.
         Style::column().height_px(f.ui.m(f.ui.theme.header_height + 4.0))
     };
 
@@ -860,15 +705,11 @@ fn band_panel(
         }
 
         for (index, entry) in status.stations.iter().enumerate() {
-            // One scope per row: the rows are built from the same keys and
-            // would otherwise share their identity, which is what makes state
-            // leak from one row to the next.
+            // One scope per row: the rows are built from the same keys and would otherwise share their identity, which is what makes state leak from one row to the next.
             f.ui.begin_scope(&format!("station{}", index));
             f.begin(Style::row().gap(gap).align(Align::Center));
 
-            // The frequency is a target rather than a statement. An entry is
-            // there because an operator returns to it, and the shortest path
-            // from wanting to hear it to hearing it is one press.
+            // The frequency is a target rather than a statement. An entry is there because an operator returns to it, and the shortest path from wanting to hear it to hearing it is one press.
             f.begin_disabled(!status.rig_can_tune);
             if f.button(&entry.frequency) {
                 cmd.tune_rf = Some(entry.hz);
@@ -924,8 +765,7 @@ fn decode_title(f: &Frame<'_>, status: &StatusInfo<'_>) -> String {
     }
 }
 
-/// Side panel. Its contents are the sections listed for the active tab, or the
-/// fixed application settings when the settings tab is selected.
+/// Side panel. Its contents are the sections listed for the active tab, or the fixed application settings when the settings tab is selected.
 #[allow(clippy::too_many_arguments)]
 fn side_panel(
     f: &mut Frame<'_>,
@@ -942,10 +782,7 @@ fn side_panel(
     let dx = f.splitter("side_split", true);
     if dx != 0.0 {
         // The handle sits on the left edge, so moving it right narrows the panel.
-        //
-        // The floor is the width the current wording needs rather than a
-        // constant. A drag that went below it would cut the captions, and the
-        // caption is what names the control beside it.
+        // The floor is the width the current wording needs rather than a constant. A drag that went below it would cut the captions, and the caption is what names the control beside it.
         let next = settings.ui.side_panel_width - dx / f.ui.scale();
         settings.ui.side_panel_width =
             next.clamp(status.side_panel_min, status.side_panel_max);
@@ -956,10 +793,7 @@ fn side_panel(
     let inset = f.ui.m(f.ui.theme.panel_inset);
     let width = f.ui.m(settings.ui.side_panel_width);
 
-    // The inset keeps the panel surface off the splitter on one side and off
-    // the window frame on the other. It is deliberately small: the scroll
-    // container inside already provides the clear space, and adding the two
-    // together pushes every group away from the edge twice over.
+    // The inset keeps the panel surface off the splitter on one side and off the window frame on the other. It is deliberately small: the scroll container inside already provides the clear space, and adding the two together pushes every group away from the edge twice over.
     f.begin_frame(
         Style::column().width_px(width).padding_xy(inset, 0.0),
         f.ui.theme.panel,
@@ -968,18 +802,23 @@ fn side_panel(
     f.begin_scroll("side_scroll", Style::column().grow(1.0).gap(gap).padding(margin));
 
     if tab == TAB_SETTINGS {
-        application(f, settings, status, cmd);
-        appearance(f, settings, cmd);
-        data_area(f, settings);
-        layout_editor(f, settings, editing_tab, add_section, cmd);
-        deviations(f, status);
+        // The comparison behind the last page runs while the tab is open whichever page is shown, so its dot is current on arrival.
+        sel.settings_page = sel.settings_page.min(SETTINGS_PAGES.len() - 1);
+        f.nav("settings_page", &mut sel.settings_page, &SETTINGS_PAGES);
+        f.separator();
+        match sel.settings_page {
+            0 => application(f, settings, status, cmd),
+            1 => appearance(f, settings, cmd),
+            2 => data_area(f, settings),
+            3 => layout_editor(f, settings, editing_tab, add_section, cmd),
+            _ => deviations(f, status),
+        }
     } else if tab == TAB_REPLAY {
         section_record(f, settings, status, cmd);
         section_replay(f, status, cmd);
         section_segments(f, settings, status, cmd);
     } else {
-        // The list is copied because the section builders take the settings
-        // mutably, and the list lives inside them.
+        // The list is copied because the section builders take the settings mutably, and the list lives inside them.
         let order: Vec<PanelSection> = settings.panel.sections(tab).to_vec();
         if order.is_empty() {
             f.hint("hint.layout_empty");
@@ -1038,10 +877,7 @@ fn link_key(link: LinkState) -> &'static str {
 }
 
 /// Compact view of the six modem control lines.
-///
-/// A line with no reading shows a dash rather than a nought, because a
-/// transport that cannot report on it and one that reports it low are different
-/// facts, and only the first is true of a port that is not open.
+/// A line with no reading shows a dash rather than a nought, because a transport that cannot report on it and one that reports it low are different facts, and only the first is true of a port that is not open.
 fn signal_text(status: &RigStatus) -> String {
     let mut out = String::with_capacity(48);
     for signal in [
@@ -1067,10 +903,7 @@ fn signal_text(status: &RigStatus) -> String {
 }
 
 /// Transceiver control.
-///
-/// The dial frequency is what turns the audio spectrum into a picture of a
-/// band. Everything below serves that: which description to speak, which port
-/// to speak it on, and how to read what comes back.
+/// The dial frequency is what turns the audio spectrum into a picture of a band. Everything below serves that: which description to speak, which port to speak it on, and how to read what comes back.
 #[allow(clippy::too_many_arguments)]
 fn section_rig(
     f: &mut Frame<'_>,
@@ -1080,8 +913,7 @@ fn section_rig(
     entry: &mut Entry,
     cmd: &mut UiCommands,
 ) {
-    /// Rates a transceiver menu offers. A list rather than a continuum, because
-    /// that is what the far end accepts.
+    /// Rates a transceiver menu offers. A list rather than a continuum, because that is what the far end accepts.
     const BAUD_RATES: [u32; 8] = [1200, 2400, 4800, 9600, 19_200, 38_400, 57_600, 115_200];
 
     let active = settings.rig.enabled;
@@ -1094,8 +926,7 @@ fn section_rig(
         f.toggle("field.rig.enabled", &mut settings.rig.enabled);
         f.begin_disabled(!settings.rig.enabled);
 
-        // Readings first. An operator opening this section is normally checking
-        // whether the link is alive, not reconfiguring it.
+        // Readings first. An operator opening this section is normally checking whether the link is alive, not reconfiguring it.
         let link = if status.rig.running {
             f.ui.tr(link_key(status.rig.link)).to_string()
         } else {
@@ -1148,40 +979,49 @@ fn section_rig(
         }
         f.end();
 
-        // Arriving at a frequency rather than moving towards one. The digits of
-        // the readout are stepped and clicked, which is the wrong gesture for a
-        // number read off a cluster or a schedule: it takes a dozen actions and
-        // passes through eleven frequencies nobody asked to hear.
+        // Arriving at a frequency rather than moving towards one. The digits of the readout are stepped and clicked, which is the wrong gesture for a number read off a cluster or a schedule: it takes a dozen actions and passes through eleven frequencies nobody asked to hear.
         f.begin_disabled(!status.rig_can_tune);
         if f.text_submit("field.rig.entry", &mut entry.frequency) {
             cmd.tune_typed = Some(entry.frequency.clone());
         }
         f.hint("hint.rig_entry");
 
-        // Band stack. Laid out in fixed rows rather than by wrapping, because a
-        // wrapping container reports the height of one line and the rows below
-        // it would be drawn over.
+        // Band stack. Laid out in fixed rows rather than by wrapping, because a wrapping container reports the height of one line and the rows below it would be drawn over.
         if !status.bands.is_empty() {
-            const PER_ROW: usize = 4;
+            const PER_ROW: usize = 5;
+            // Segmented grid: the frame is filled with the line colour and shows through a gap of one line between the cells. Cell widths are whole pixels, so every line is exactly one pixel wide.
+            let line = f.ui.line(1.0);
+            let cell_w = ((f.ui.field_width() - line * (PER_ROW as f32 + 1.0)) / PER_ROW as f32)
+                .floor()
+                .max(1.0);
+            let cell_h = f.ui.m(f.ui.theme.row_height);
+            f.begin_frame(
+                Style::column().gap(line).padding(line).align_self(Align::Start),
+                f.ui.theme.border_strong,
+                Color::TRANSPARENT,
+            );
             for chunk in status.bands.chunks(PER_ROW) {
-                f.begin(Style::row().gap(gap));
+                f.begin(Style::row().gap(line));
+                // Cells of one width, so the rows form columns. A short last row is filled with empty cells of the same share.
+                let cell = Style::row().width_px(cell_w).height_px(cell_h);
                 for band in chunk {
-                    // The name is the key as well as the caption, which is sound
-                    // because the plan states each band once.
-                    if f.button(band) {
+                    // The name is the key as well as the caption, which is sound because the plan states each band once.
+                    if f.button_cell(band, status.rig_band == Some(*band), cell) {
                         cmd.tune_band = status.bands.iter().position(|b| b == band);
                     }
                 }
-                f.spacer(1.0);
+                for _ in chunk.len()..PER_ROW {
+                    f.begin_frame(cell, f.ui.theme.surface_dark, Color::TRANSPARENT);
+                    f.end();
+                }
                 f.end();
             }
+            f.end();
             f.hint("hint.rig_bands");
         }
         f.end_disabled();
 
-        // Recording a frequency. The list is otherwise edited by hand, so an
-        // operator who finds something worth returning to either interrupts the
-        // session or loses it.
+        // Recording a frequency. The list is otherwise edited by hand, so an operator who finds something worth returning to either interrupts the session or loses it.
         f.begin_disabled(status.rig_frequency.is_none());
         if f.text_submit("field.rig.mark_label", &mut entry.label) {
             cmd.mark_station = true;
@@ -1195,9 +1035,7 @@ fn section_rig(
         f.end_disabled();
         f.hint("hint.rig_mark");
 
-        // Catalogue. An unusable description is listed rather than hidden, so
-        // an operator whose transceiver stopped appearing is told which file is
-        // wrong instead of left to guess.
+        // Catalogue. An unusable description is listed rather than hidden, so an operator whose transceiver stopped appearing is told which file is wrong instead of left to guess.
         if status.rig_profiles.is_empty() {
             f.hint("hint.rig_no_profiles");
         } else if f.combo("field.rig.profile", &mut sel.profile, status.rig_profiles) {
@@ -1215,8 +1053,7 @@ fn section_rig(
             cmd.select_rig_port = true;
         }
 
-        // A rate the list does not carry is added to it, so a configuration
-        // written by hand is displayed rather than silently replaced.
+        // A rate the list does not carry is added to it, so a configuration written by hand is displayed rather than silently replaced.
         let mut rates: Vec<u32> = BAUD_RATES.to_vec();
         if !rates.contains(&settings.rig.baud) {
             rates.push(settings.rig.baud);
@@ -1236,10 +1073,7 @@ fn section_rig(
         f.enum_combo("field.rig.rts", &mut settings.rig.rts);
         f.hint("hint.rig_lines");
 
-        // A complex input carries the sign of the offset in the samples, so
-        // there is no sideband to choose and the control does nothing. Greyed
-        // rather than hidden, because the dependency is only visible next to
-        // the setting that caused it.
+        // A complex input carries the sign of the offset in the samples, so there is no sideband to choose and the control does nothing. Greyed rather than hidden, because the dependency is only visible next to the setting that caused it.
         f.begin_disabled(status.complex_signal);
         let mut sideband = match settings.rig.sideband {
             SidebandMode::Auto => 0usize,
@@ -1285,8 +1119,7 @@ fn section_rig(
 
         f.toggle("field.rig.rf_axis", &mut settings.rig.rf_axis);
 
-        // Steps are decades, which is what a wheel outside a digit is expected
-        // to move. A value the list does not carry is added, as above.
+        // Steps are decades, which is what a wheel outside a digit is expected to move. A value the list does not carry is added, as above.
         let mut steps: Vec<u32> = vec![1, 10, 100, 1000, 10_000];
         if !steps.contains(&settings.rig.tune_step_hz) {
             steps.push(settings.rig.tune_step_hz);
@@ -1302,10 +1135,7 @@ fn section_rig(
             settings.rig.tune_step_hz = steps[step_index];
         }
 
-        // Clicking to move the transceiver and clicking to point a decoder are
-        // different intentions, so only one of them can be the meaning of a
-        // plain click. A description that cannot set a frequency leaves the
-        // choice dead rather than silently ignored.
+        // Clicking to move the transceiver and clicking to point a decoder are different intentions, so only one of them can be the meaning of a plain click. A description that cannot set a frequency leaves the choice dead rather than silently ignored.
         f.begin_disabled(!status.rig_can_tune);
         f.toggle("field.rig.click_tunes", &mut settings.rig.click_tunes);
         f.end_disabled();
@@ -1317,11 +1147,7 @@ fn section_rig(
 }
 
 /// Receiver chain.
-///
-/// Everything below the mode is dead outside the receiver mode, and greyed
-/// rather than hidden: several of these settings destroy what the keying
-/// detectors depend on, and the dependency is only visible beside the control
-/// that carries it.
+/// Everything below the mode is dead outside the receiver mode, and greyed rather than hidden: several of these settings destroy what the keying detectors depend on, and the dependency is only visible beside the control that carries it.
 fn section_receiver(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusInfo<'_>) {
     let active = settings.sdr_mode();
     let open = f.begin_group("group.receiver");
@@ -1330,16 +1156,10 @@ fn section_receiver(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
         f.hint("hint.receiver_mode");
         f.enum_combo("field.receiver.mode", &mut settings.receiver.mode);
 
-        // The quadrature front end sits above the mode gate deliberately. It
-        // decides whether the display has two sides at all, which is a property
-        // of the wiring rather than of what the audio is being used for, and a
-        // control unreachable in the skimmer would make the two sided waterfall
-        // unreachable there with it.
+        // The quadrature front end sits above the mode gate deliberately. It decides whether the display has two sides at all, which is a property of the wiring rather than of what the audio is being used for, and a control unreachable in the skimmer would make the two sided waterfall unreachable there with it.
         f.toggle("field.receiver.iq_input", &mut settings.receiver.iq_input);
         f.begin_disabled(!settings.receiver.iq_input);
-        // A mono device duplicates its single channel, so the pair is two copies
-        // of one thing: the correction has nothing to correct and the spectrum
-        // comes out symmetric about nought whatever is set here.
+        // A mono device duplicates its single channel, so the pair is two copies of one thing: the correction has nothing to correct and the spectrum comes out symmetric about nought whatever is set here.
         if settings.receiver.iq_input && status.device_channels < 2 {
             f.hint("hint.receiver_needs_stereo");
         }
@@ -1364,53 +1184,31 @@ fn section_receiver(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
         if iq && !sdr {
             f.hint("hint.receiver_iq_skimmer");
         }
-        // A complex signal has a two sided spectrum, so a filter edge below the
-        // tuning point is meaningful. Demodulated audio is entirely positive,
-        // and an edge below nought there would only pass the mirror image of
-        // what is already present.
+        // A complex signal has a two sided spectrum, so a filter edge below the tuning point is meaningful. Demodulated audio is entirely positive, and an edge below nought there would only pass the mirror image of what is already present.
         let floor = if complex { -nyquist } else { 0.0 };
 
         f.begin_disabled(!sdr);
 
-        // The full list, always. The detector is local processing and the
-        // transceiver mode is a command on a wire; they are coupled by the
-        // setting below when the operator asks for it, and are otherwise two
-        // separate facts.
+        // The full list, always. The detector is local processing and the transceiver mode is a command on a wire; they are coupled by the setting below when the operator asks for it, and are otherwise two separate facts.
         f.enum_combo("field.receiver.detector", &mut settings.receiver.detector);
         f.enum_combo("field.receiver.mode_link", &mut settings.receiver.mode_link);
         f.hint("hint.receiver_mode_link");
 
-        // Amplitude and frequency detection operate on a modulated carrier.
-        // Audio from a transceiver has none, because the transceiver detected
-        // it already, and detecting the result a second time produces noise.
+        // Amplitude and frequency detection operate on a modulated carrier. Audio from a transceiver has none, because the transceiver detected it already, and detecting the result a second time produces noise.
         if !iq && settings.receiver.detector.needs_carrier() {
             f.hint("hint.receiver_needs_iq");
         }
-        // Selecting a sideband means discarding one half of a two sided
-        // spectrum, and a single channel input has one half. The setting is not
-        // refused, because it still drives the preset and the transceiver, but
-        // it changes nothing in the audio.
+        // Selecting a sideband means discarding one half of a two sided spectrum, and a single channel input has one half. The setting is not refused, because it still drives the preset and the transceiver, but it changes nothing in the audio.
         if !iq && settings.receiver.detector.is_sideband() {
             f.hint("hint.receiver_real_input");
         }
-        // The lower sideband lives below nought on a complex signal, so the
-        // preset places the filter there. Worth saying, because a filter whose
-        // edges are both negative reads as a mistake until the reason is known.
+        // The lower sideband lives below nought on a complex signal, so the preset places the filter there. Worth saying, because a filter whose edges are both negative reads as a mistake until the reason is known.
         if complex && settings.receiver.detector.is_lower_sideband() {
             f.hint("hint.receiver_lower_negative");
         }
 
-        // The tuning point, and it exists only for a complex signal. Audio a
-        // transceiver demodulated has none: that transceiver tuned, and the
-        // chain here is a filter, which by construction leaves the pitch of
-        // what it passes alone.
-        //
-        // The switch above the slider is the lock. Off, the oscillator is held
-        // at nought and the receiver sits on the dial, so the readout, the
-        // display and the far end name one frequency; a click on the display
-        // then moves the transceiver, which is what keeps the gesture useful.
-        // On, the two are free to move apart, which is what a panoramic
-        // receiver wants and is also how they stop agreeing.
+        // The tuning point, and it exists only for a complex signal. Audio a transceiver demodulated has none: that transceiver tuned, and the chain here is a filter, which by construction leaves the pitch of what it passes alone.
+        // The switch above the slider is the lock. Off, the oscillator is held at nought and the receiver sits on the dial, so the readout, the display and the far end name one frequency; a click on the display then moves the transceiver, which is what keeps the gesture useful. On, the two are free to move apart, which is what a panoramic receiver wants and is also how they stop agreeing.
         f.begin_disabled(!complex);
         f.toggle("field.receiver.tune_enabled", &mut settings.receiver.tune_enabled);
         f.end_disabled();
@@ -1438,9 +1236,7 @@ fn section_receiver(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
             &format!("{:.0} {}", status.receiver_reference_hz, f.ui.tr("unit.hz")),
         );
 
-        // The beat oscillator. Keying on a complex signal is symmetric about
-        // the tuning point, so a signal sitting there emerges at nought hertz;
-        // on a real input the transceiver already supplied a pitch.
+        // The beat oscillator. Keying on a complex signal is symmetric about the tuning point, so a signal sitting there emerges at nought hertz; on a real input the transceiver already supplied a pitch.
         f.begin_disabled(!complex || !settings.receiver.detector.is_keyed());
         f.slider(
             "field.receiver.bfo",
@@ -1452,8 +1248,7 @@ fn section_receiver(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
         );
         f.end_disabled();
 
-        // The preset is applied automatically when the mode changes; the button
-        // is for returning to it after the edges have been moved by hand.
+        // The preset is applied automatically when the mode changes; the button is for returning to it after the edges have been moved by hand.
         if f.button("action.preset") {
             let complex_now = settings.complex_signal();
             let (low, high) = settings.receiver.detector.filter_preset(complex_now);
@@ -1461,8 +1256,7 @@ fn section_receiver(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
             settings.receiver.filter_high_hz = high;
         }
 
-        // Absolute audio on a real input, measured from the tuning point on a
-        // complex one, which is why the floor differs.
+        // Absolute audio on a real input, measured from the tuning point on a complex one, which is why the floor differs.
         f.slider(
             "field.receiver.filter_low",
             &mut settings.receiver.filter_low_hz,
@@ -1497,10 +1291,7 @@ fn section_receiver(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
             &format!("{:.0} {}", status.receiver_listen_hz, f.ui.tr("unit.hz")),
         );
 
-        // What the chain is doing, so the settings above can be judged against
-        // something rather than adjusted blind. The chain runs inside the
-        // monitor, so with listening switched off there is nothing to report and
-        // nothing to hear; saying so is more useful than a row of zeros.
+        // What the chain is doing, so the settings above can be judged against something rather than adjusted blind. The chain runs inside the monitor, so with listening switched off there is nothing to report and nothing to hear; saying so is more useful than a row of zeros.
         let m = &status.monitor;
         if m.receiver && m.running {
             f.readout(
@@ -1556,11 +1347,7 @@ fn section_receiver(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
 
         f.toggle("field.receiver.notch", &mut settings.receiver.notch_enabled);
         f.begin_disabled(!settings.receiver.notch_enabled);
-        // The switch lives under the transform section in the configuration
-        // because that is where it was written, and moving it would change what
-        // an existing file means. It is shown here because this is the control
-        // it acts on, and a switch shown apart from what it does is a switch
-        // nobody connects to anything.
+        // The switch lives under the transform section in the configuration because that is where it was written, and moving it would change what an existing file means. It is shown here because this is the control it acts on, and a switch shown apart from what it does is a switch nobody connects to anything.
         f.toggle("field.receiver.auto_notch", &mut settings.dsp.auto_notch);
         f.hint("hint.receiver_auto_notch");
         f.begin_disabled(settings.dsp.auto_notch);
@@ -1607,24 +1394,18 @@ fn section_receiver(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
 
 fn section_meter(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusInfo<'_>) {
     if f.begin_group("group.meter") {
-        // The strip stretches to the content width of the group, which is what
-        // the drawing pass measures its own scale against; the group padding is
-        // what keeps the end labels clear of the frame.
+        // The strip stretches to the content width of the group, which is what the drawing pass measures its own scale against; the group padding is what keeps the end labels clear of the frame.
         if settings.ui.show_meter {
             f.custom(TAG_METER, Style::row().height_px(f.ui.m(30.0)));
         }
         f.readout("field.meter.reading", &status.meter_text);
-        // The number the reference is set against. Without it the calibration is
-        // a search: the scale below states a level in dBFS and nothing on screen
-        // says what the input is delivering, which at a wide capture span and a
-        // narrow measurement differ by thirty decibels.
+        // The number the reference is set against. Without it the calibration is a search: the scale below states a level in dBFS and nothing on screen says what the input is delivering, which at a wide capture span and a narrow measurement differ by thirty decibels.
         f.readout(
             "field.meter.raw",
             &format!("{:.1} {}", status.audio.rms_db, f.ui.tr("unit.dbfs")),
         );
         f.enum_combo("field.meter.scale", &mut settings.meter.scale);
-        // The reference only means anything on a scale that is calibrated
-        // against it; on a full scale readout there is nothing to refer to.
+        // The reference only means anything on a scale that is calibrated against it; on a full scale readout there is nothing to refer to.
         f.begin_disabled(settings.meter.scale == MeterScale::DbFs);
         f.slider(
             "field.meter.s9_reference",
@@ -1645,9 +1426,7 @@ fn section_meter(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusInfo
         );
         f.slider("field.meter.attack", &mut settings.meter.attack_ms, 0.5, 200.0, 0, "unit.ms");
         f.slider("field.meter.release", &mut settings.meter.release_ms, 10.0, 2000.0, 0, "unit.ms");
-        // The band being worked rather than the whole passband. Taken as a ratio
-        // against that passband, so the calibration above stays valid: a reading
-        // narrowed by a different scale would need calibrating again.
+        // The band being worked rather than the whole passband. Taken as a ratio against that passband, so the calibration above stays valid: a reading narrowed by a different scale would need calibrating again.
         f.toggle("field.meter.narrow", &mut settings.meter.narrow_band_measure);
         f.hint("hint.meter_narrow");
         f.hint("hint.meter_calibrate");
@@ -1667,16 +1446,8 @@ fn section_meter(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusInfo
 }
 
 /// Whole number chosen from a list.
-///
-/// A rate and a transform size are each one of a handful of values the hardware
-/// or the arithmetic accepts, and everything between two of them is refused
-/// outright or rounded on load. A track cannot state that: it offers a continuum
-/// and resolves to the width of one pixel, so at a hundred and ninety two
-/// thousand over a few hundred pixels the useful values cannot be landed on at
-/// all and the control can only be set wrong.
-///
-/// A value the list does not carry is added to it, so a configuration written by
-/// hand is displayed rather than silently replaced.
+/// A rate and a transform size are each one of a handful of values the hardware or the arithmetic accepts, and everything between two of them is refused outright or rounded on load. A track cannot state that: it offers a continuum and resolves to the width of one pixel, so at a hundred and ninety two thousand over a few hundred pixels the useful values cannot be landed on at all and the control can only be set wrong.
+/// A value the list does not carry is added to it, so a configuration written by hand is displayed rather than silently replaced.
 fn choice_u32(
     f: &mut Frame<'_>,
     key: &str,
@@ -1691,8 +1462,7 @@ fn choice_u32(
     list.sort_unstable();
     list.dedup();
 
-    // Nought is a request and not a rate, so it is named rather than printed: a
-    // list holding a plain zero reads as a rate nothing can produce.
+    // Nought is a request and not a rate, so it is named rather than printed: a list holding a plain zero reads as a rate nothing can produce.
     let labels: Vec<String> = list
         .iter()
         .map(|&v| if v == 0 { zero_key.to_string() } else { v.to_string() })
@@ -1751,9 +1521,7 @@ fn section_audio(
         f.slider_u32("field.audio.period", &mut settings.audio.capture_buffer_ms, 2, 200, "unit.ms");
         f.slider("field.audio.ring", &mut settings.audio.ring_seconds, 0.25, 60.0, 2, "unit.s");
 
-        // The device rate is a request the legacy interface honours or refuses
-        // outright. Shared mode always hands back the mix format instead, so
-        // the control would be inert and is shown as such.
+        // The device rate is a request the legacy interface honours or refuses outright. Shared mode always hands back the mix format instead, so the control would be inert and is shown as such.
         f.begin_disabled(wasapi);
         choice_u32(
             f,
@@ -1775,10 +1543,7 @@ fn section_audio(
             "enum.auto",
         );
         f.hint("hint.dsp_rate");
-        // What the path settled on. The reduction under the transform section
-        // divides it and the resampler clamps it, so a stated rate and an actual
-        // one are two different numbers and only the second is what the decoders
-        // measure against.
+        // What the path settled on. The reduction under the transform section divides it and the resampler clamps it, so a stated rate and an actual one are two different numbers and only the second is what the decoders measure against.
         if status.source_rate != settings.audio.dsp_sample_rate {
             f.readout(
                 "field.audio.effective_rate",
@@ -1787,29 +1552,23 @@ fn section_audio(
         }
         f.toggle("field.audio.dc_block", &mut settings.audio.dc_block);
 
-        // Exclusive mode takes the endpoint away from the mixer, which the
-        // loopback path depends on, so the two cannot coexist. The legacy
-        // interface has no such mode at all.
+        // Exclusive mode takes the endpoint away from the mixer, which the loopback path depends on, so the two cannot coexist. The legacy interface has no such mode at all.
         f.begin_disabled(!wasapi || status.loopback);
         f.toggle("field.audio.exclusive", &mut settings.audio.exclusive_mode);
         f.end_disabled();
 
-        // Stated only once it has happened. A permanent nought would be noise,
-        // and a figure that starts climbing is the one thing worth noticing here.
+        // Stated only once it has happened. A permanent nought would be noise, and a figure that starts climbing is the one thing worth noticing here.
         if status.audio_recoveries > 0 {
             f.readout("field.audio.recoveries", &format!("{}", status.audio_recoveries));
             f.hint("hint.audio_recovered");
         }
-        // The one reading that separates a two sided display from a folded one.
-        // A mono endpoint duplicates its channel, and the duplicate cannot be
-        // told from a quadrature pair by anything downstream.
+        // The one reading that separates a two sided display from a folded one. A mono endpoint duplicates its channel, and the duplicate cannot be told from a quadrature pair by anything downstream.
         f.readout("field.audio.channels_in", &format!("{}", status.device_channels));
         if settings.receiver.iq_input && status.device_channels < 2 {
             f.hint("hint.audio_iq_mono");
         }
         f.readout("field.audio.queue", &format!("{:.0} %", status.queue_fill * 100.0));
-        // Sample count and discontinuities together separate a stream that
-        // never started from one that keeps losing its place.
+        // Sample count and discontinuities together separate a stream that never started from one that keeps losing its place.
         f.readout(
             "field.audio.frames",
             &format!("{}  gaps {}", status.audio.frames, status.audio.discontinuities),
@@ -1825,13 +1584,11 @@ fn section_spectrum(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
         f.begin_disabled(settings.dsp.fft_window != WindowFn::Kaiser);
         f.slider("enum.kaiser", &mut settings.dsp.kaiser_beta, 0.1, 20.0, 1, "");
         f.end_disabled();
-        // A power of two or nothing: a value between two of them is rounded up
-        // on load, so a track offers positions that cannot be reached.
+        // A power of two or nothing: a value between two of them is rounded up on load, so a track offers positions that cannot be reached.
         choice_u32(f, "field.spectrum.fft_size", &mut settings.dsp.fft_size, &FFT_SIZES, "enum.auto");
         f.toggle("field.spectrum.zoom_resolution", &mut settings.dsp.zoom_resolution);
         f.hint("hint.zoom_resolution");
-        // The width the path settled on rather than the one that was stated, so
-        // the effect of the widening is visible where the setting is.
+        // The width the path settled on rather than the one that was stated, so the effect of the widening is visible where the setting is.
         f.readout(
             "field.spectrum.resolution",
             &format!("{:.2} {}", status.bin_hz, f.ui.tr("unit.hz")),
@@ -1840,10 +1597,7 @@ fn section_spectrum(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
         f.slider_u32("field.spectrum.overlap", &mut settings.dsp.overlap_percent, 0, 90, "unit.percent");
         f.hint("hint.overlap");
 
-        // The passband bounds where a decoder channel may be opened, which is a
-        // skimmer question. Greyed in the receiver mode rather than hidden: it
-        // is the same setting and it takes effect again the moment the mode
-        // changes back.
+        // The passband bounds where a decoder channel may be opened, which is a skimmer question. Greyed in the receiver mode rather than hidden: it is the same setting and it takes effect again the moment the mode changes back.
         f.begin_disabled(settings.sdr_mode());
         f.slider(
             "field.spectrum.passband_low",
@@ -1864,9 +1618,7 @@ fn section_spectrum(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
         f.end_disabled();
         f.hint("hint.passband");
 
-        // The bound that applies to a quadrature input, where the pair above
-        // describes nothing: it is stated in the terms of an audio path three
-        // kilohertz wide.
+        // The bound that applies to a quadrature input, where the pair above describes nothing: it is stated in the terms of an audio path three kilohertz wide.
         f.begin_disabled(settings.sdr_mode() || !status.complex_signal);
         f.slider(
             "field.spectrum.search_span",
@@ -1881,9 +1633,7 @@ fn section_spectrum(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
             f.hint("hint.search_span");
         }
 
-        // Ahead of the transform, so it serves the display and the decoders. The
-        // two under the receiver section are on the monitor thread and serve the
-        // ear; the samples this path carries never meet them.
+        // Ahead of the transform, so it serves the display and the decoders. The two under the receiver section are on the monitor thread and serve the ear; the samples this path carries never meet them.
         f.toggle("field.spectrum.blanker", &mut settings.dsp.noise_blanker);
         f.begin_disabled(!settings.dsp.noise_blanker);
         f.slider(
@@ -1900,14 +1650,13 @@ fn section_spectrum(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusI
         f.end_disabled();
         f.hint("hint.blanker");
 
-        // The reduction composes with the rate above rather than replacing it,
-        // which is what makes it worth having: halving is one step of a small
-        // integer and retyping a rate is not.
+        // The reduction composes with the rate above rather than replacing it, which is what makes it worth having: halving is one step of a small integer and retyping a rate is not.
         f.slider_u32("field.spectrum.decimation", &mut settings.dsp.decimation, 1, 16, "");
         f.hint("hint.decimation");
         f.hint("hint.restart");
 
-        f.readout("field.spectrum.workers", &format!("{}", status.worker_threads));
+        f.slider_u32("field.spectrum.workers", &mut settings.dsp.worker_threads, 0, 16, "");
+        f.readout("field.spectrum.workers_active", &format!("{}", status.worker_threads));
         f.hint("hint.workers");
     }
     f.end_group();
@@ -1922,9 +1671,7 @@ fn section_waterfall(
     if f.begin_group("group.waterfall") {
         let gap = f.ui.m(f.ui.theme.gap);
 
-        // Magnification first, because it is the control an operator reaches
-        // for and the one that is otherwise invisible: the gesture works
-        // without it, and a gesture nobody knows about is a feature nobody has.
+        // Magnification first, because it is the control an operator reaches for and the one that is otherwise invisible: the gesture works without it, and a gesture nobody knows about is a feature nobody has.
         f.slider("field.waterfall.zoom", &mut settings.waterfall.zoom, 1.0, ZOOM_MAX, 1, "");
         let span = if status.view_span_hz >= 2000.0 {
             format!("{:.2} {}", status.view_span_hz / 1000.0, f.ui.tr("unit.khz"))
@@ -1942,10 +1689,7 @@ fn section_waterfall(
         f.end();
         f.hint("hint.zoom");
 
-        // One saved view beside the live one. The magnification and the centre
-        // above are already carried across a restart, so this is a bookmark
-        // rather than a second statement of the same thing: somewhere to return
-        // to after looking elsewhere.
+        // One saved view beside the live one. The magnification and the centre above are already carried across a restart, so this is a bookmark rather than a second statement of the same thing: somewhere to return to after looking elsewhere.
         f.begin(Style::row().gap(gap));
         if f.button("action.store_view") {
             cmd.store_view = true;
@@ -1964,9 +1708,7 @@ fn section_waterfall(
             ),
         );
 
-        // The measurement. Cleared from here rather than by a second gesture on
-        // the display, because a gesture that removes a marker has to be
-        // distinguishable from one that moves it and there is no button left.
+        // The measurement. Cleared from here rather than by a second gesture on the display, because a gesture that removes a marker has to be distinguishable from one that moves it and there is no button left.
         f.begin_disabled(status.reference_hz.is_none());
         if f.button("action.clear_reference") {
             cmd.clear_reference = true;
@@ -1984,8 +1726,7 @@ fn section_waterfall(
         f.slider("field.waterfall.floor", &mut settings.waterfall.min_db, -180.0, -20.0, 0, "unit.db");
         f.slider("field.waterfall.ceiling", &mut settings.waterfall.max_db, -140.0, 20.0, 0, "unit.db");
         f.slider("field.waterfall.gamma", &mut settings.waterfall.gamma, 0.2, 4.0, 2, "");
-        // Per line mapping already rides the noise, so the slow tracker has
-        // nothing left to correct.
+        // Per line mapping already rides the noise, so the slow tracker has nothing left to correct.
         f.begin_disabled(skimmer);
         f.toggle("field.waterfall.auto_range", &mut settings.waterfall.auto_range);
         f.end_disabled();
@@ -1998,8 +1739,7 @@ fn section_waterfall(
             0,
             "unit.lps",
         );
-        // The rate that resulted, because the overlap sets a floor under it and
-        // the two controls together do not say which of them is acting.
+        // The rate that resulted, because the overlap sets a floor under it and the two controls together do not say which of them is acting.
         f.readout(
             "field.waterfall.actual_speed",
             &format!("{:.0} {}", status.line_rate, f.ui.tr("unit.lps")),
@@ -2016,8 +1756,7 @@ fn section_waterfall(
             "",
         );
         f.toggle("field.waterfall.trace_visible", &mut settings.waterfall.spectrum_visible);
-        // The held trace and the level grid are only drawn over the live trace,
-        // so they need it.
+        // The held trace and the level grid are only drawn over the live trace, so they need it.
         f.begin_disabled(!settings.waterfall.spectrum_visible);
         f.toggle("field.waterfall.level_grid", &mut settings.waterfall.show_level_grid);
         f.toggle("field.waterfall.held", &mut settings.waterfall.show_held_trace);
@@ -2041,8 +1780,7 @@ fn section_waterfall(
         f.toggle("field.waterfall.smooth", &mut settings.waterfall.smooth);
         f.hint("hint.smooth");
 
-        // The stored width is a property of the texture, which cannot be resized
-        // without discarding the history it holds.
+        // The stored width is a property of the texture, which cannot be resized without discarding the history it holds.
         f.begin_disabled(true);
         let mut columns = status.waterfall_columns;
         f.slider_u32("field.waterfall.columns", &mut columns, 0, 16384, "");
@@ -2060,11 +1798,7 @@ fn section_waterfall(
             f.hint("hint.time_axis_needs_gutter");
         }
 
-        // Storage rather than presentation, so it sits below the overlay
-        // switches rather than among them. Dead on a running session because
-        // switching means a differently formatted texture and the history
-        // already stored cannot be reinterpreted; shown because the operator has
-        // to be able to see which arrangement is in force.
+        // Storage rather than presentation, so it sits below the overlay switches rather than among them. Dead on a running session because switching means a differently formatted texture and the history already stored cannot be reinterpreted; shown because the operator has to be able to see which arrangement is in force.
         f.toggle("field.waterfall.gpu_palette", &mut settings.waterfall.gpu_palette);
         f.hint("hint.gpu_palette");
         f.hint("hint.restart");
@@ -2081,10 +1815,7 @@ fn section_cw_channels(
     if f.begin_group("group.cw_channels") {
         let gap = f.ui.m(f.ui.theme.gap);
 
-        // The keying detectors are not fed in the receiver mode. That is not a
-        // convenience: they derive a threshold from the envelope and measure
-        // element durations against it, and the receiver chain filters, reduces
-        // noise and applies a gain loop, each of which destroys the measurement.
+        // The keying detectors are not fed in the receiver mode. That is not a convenience: they derive a threshold from the envelope and measure element durations against it, and the receiver chain filters, reduces noise and applies a gain loop, each of which destroys the measurement.
         let sdr = settings.sdr_mode();
         if sdr {
             f.hint("hint.decoder_off_in_sdr");
@@ -2103,10 +1834,7 @@ fn section_cw_channels(
             f.hint("hint.no_carrier");
         }
         for ch in status.channels {
-            // Every row is built from the same keys, so it needs an identity
-            // scope of its own; without one the buttons of all rows would share
-            // their pressed state, and the label column would be measured across
-            // rows that do not belong together.
+            // Every row is built from the same keys, so it needs an identity scope of its own; without one the buttons of all rows would share their pressed state, and the label column would be measured across rows that do not belong together.
             f.ui.begin_scope(&format!("cwch{}", ch.id));
             f.begin(Style::row().gap(gap).align(Align::Center));
 
@@ -2120,12 +1848,7 @@ fn section_cw_channels(
             } else {
                 f.ui.theme.text_disabled
             };
-            // Elements against rejects is the pair that separates a detector
-            // hearing nothing from one hearing the wrong thing, and the
-            // confidence beside them is what the print threshold gates on. The
-            // two suppressions are different: an open gate with a low figure is
-            // a channel assembling patterns the table does not recognize, which
-            // is not the same condition as one hearing nothing at all.
+            // Elements against rejects is the pair that separates a detector hearing nothing from one hearing the wrong thing, and the confidence beside them is what the print threshold gates on. The two suppressions are different: an open gate with a low figure is a channel assembling patterns the table does not recognize, which is not the same condition as one hearing nothing at all.
             let row = format!(
                 "{:>4.0}Hz {:>3.0}w {:>4.1}dB {:>3}el {:>3}rj {:>3.0}% {:<5}{}",
                 ch.width_hz,
@@ -2138,7 +1861,7 @@ fn section_cw_channels(
                 if ch.pinned { "*" } else { "" }
             );
             f.label_mono(&row, color, TextAlign::Left, Style::row().grow(1.0).shrink(1.0));
-            if f.button_flat("action.close") {
+            if f.icon_button("close", Icon::Close) {
                 cmd.drop_channel = Some(ch.id);
             }
 
@@ -2170,10 +1893,7 @@ fn section_cw_decoder(
         f.hint("hint.cw_gate");
         f.hint("hint.cw_bandwidth");
         f.readout("field.cw.detected", &format!("{:.1} {}", status.decoder.wpm, f.ui.tr("unit.wpm")));
-        // Both ends of the ratio. The level above the floor is what the gate
-        // reads and what keeps its meaning; the floor beside it is what says
-        // whether a reading of eight decibels is a weak signal or the spread of
-        // the noise itself.
+        // Both ends of the ratio. The level above the floor is what the gate reads and what keeps its meaning; the floor beside it is what says whether a reading of eight decibels is a weak signal or the spread of the noise itself.
         f.readout(
             "field.cw.snr",
             &format!(
@@ -2200,8 +1920,7 @@ fn section_cw_decoder(
         f.toggle("field.cw.enabled", &mut settings.morse.enabled);
         f.begin_disabled(!settings.morse.enabled);
 
-        // Automatic tone selection drives the single channel case only; with a
-        // bank the allocator decides and the control would do nothing.
+        // Automatic tone selection drives the single channel case only; with a bank the allocator decides and the control would do nothing.
         let multi = settings.morse.multi_channel && settings.morse.max_channels > 1;
         f.begin_disabled(multi);
         f.toggle("field.cw.auto_tone", &mut settings.morse.auto_tone);
@@ -2209,8 +1928,7 @@ fn section_cw_decoder(
 
         f.toggle("field.cw.afc", &mut settings.morse.afc);
         f.begin_disabled(multi || settings.morse.auto_tone);
-        // A quadrature input has a band below the tuning point as well, and it
-        // is half of what the receiver captured.
+        // A quadrature input has a band below the tuning point as well, and it is half of what the receiver captured.
         let ceiling = status.nyquist_hz.max(200.0);
         let floor = if status.complex_signal { -ceiling } else { 50.0 };
         f.slider("field.cw.tone", &mut settings.morse.tone_hz, floor, ceiling, 0, "unit.hz");
@@ -2240,10 +1958,7 @@ fn section_cw_decoder(
         f.hint("hint.cw_tracking");
         f.end_disabled();
 
-        // Farnsworth stretches the gaps and leaves the elements alone, so the
-        // speed estimate stays right and the word boundary does not. The observed
-        // character gap is what says which is arriving, so it is stated beside the
-        // switch rather than left to be inferred.
+        // Farnsworth stretches the gaps and leaves the elements alone, so the speed estimate stays right and the word boundary does not. The observed character gap is what says which is arriving, so it is stated beside the switch rather than left to be inferred.
         f.toggle("field.cw.farnsworth", &mut settings.morse.farnsworth_aware);
         if status.decoder.cw_char_gap_units > 0.0 {
             f.readout(
@@ -2307,9 +2022,7 @@ fn section_rtty(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusInfo<
                 status.decoder.fsk_level_db, status.decoder.mark_hz
             ),
         );
-        // The value is a key rather than resolved text, so a fixed choice is
-        // translated without holding a reference into the catalogue across a
-        // call that takes the interface mutably.
+        // The value is a key rather than resolved text, so a fixed choice is translated without holding a reference into the catalogue across a call that takes the interface mutably.
         f.readout(
             "field.rtty.shift_state",
             if status.decoder.figures { "status.figures" } else { "status.letters" },
@@ -2328,8 +2041,7 @@ fn section_rtty(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusInfo<
         let floor = if status.complex_signal { -ceiling } else { 50.0 };
         f.slider("field.rtty.mark", &mut settings.rtty.mark_hz, floor, ceiling, 0, "unit.hz");
         f.end_disabled();
-        // The five bit alphabet has a fixed frame; the data and stop lengths
-        // only mean something on a character oriented link.
+        // The five bit alphabet has a fixed frame; the data and stop lengths only mean something on a character oriented link.
         f.begin_disabled(settings.rtty.alphabet == crate::config::settings::RttyAlphabet::Baudot);
         f.slider_u32("field.rtty.data_bits", &mut settings.rtty.data_bits, 5, 8, "");
         f.end_disabled();
@@ -2339,9 +2051,7 @@ fn section_rtty(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusInfo<
         f.slider("field.rtty.squelch", &mut settings.rtty.squelch_db, -140.0, 0.0, 0, "unit.db");
         f.toggle("field.rtty.usos", &mut settings.rtty.usos);
         f.toggle("field.rtty.invert", &mut settings.rtty.invert);
-        // Tried rather than predicted, which is what the setting says: with the
-        // sense reversed the start bit is a mark and the receiver never arms, so
-        // there is nothing to compare against without a second framing machine.
+        // Tried rather than predicted, which is what the setting says: with the sense reversed the start bit is a mark and the receiver never arms, so there is nothing to compare against without a second framing machine.
         f.toggle("field.rtty.auto_invert", &mut settings.rtty.bit_inversion_retry);
         if status.decoder.fsk_auto_inverted {
             f.readout("field.rtty.polarity", "reversed");
@@ -2360,12 +2070,7 @@ fn section_rtty(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusInfo<
 }
 
 /// Phase shift keying at thirty one and a quarter baud.
-///
-/// Two readings carry the section and they answer different questions. The
-/// clustering says whether the carrier is phase modulated at all, which is the
-/// one thing a spectrum cannot show; the framing says whether that modulation
-/// carries this alphabet, which is what separates it from every other two phase
-/// format and from noise that happened to assemble a code.
+/// Two readings carry the section and they answer different questions. The clustering says whether the carrier is phase modulated at all, which is the one thing a spectrum cannot show; the framing says whether that modulation carries this alphabet, which is what separates it from every other two phase format and from noise that happened to assemble a code.
 fn section_psk(f: &mut Frame<'_>, settings: &mut Settings, status: &StatusInfo<'_>) {
     let active = settings.psk.enabled && !settings.sdr_mode();
     let open = f.begin_group("group.psk_decoder");
@@ -2435,10 +2140,7 @@ fn section_classifier(f: &mut Frame<'_>, settings: &mut Settings, status: &Statu
     let open = f.begin_group("group.classifier");
     f.mark_active(active);
     if open {
-        // The classifier reads the spectrum and the decoder statistics. The
-        // spectrum survives the receiver mode; the statistics do not, because
-        // the decoders are not fed, so its decision would rest on half its
-        // evidence and would be worse than none.
+        // The classifier reads the spectrum and the decoder statistics. The spectrum survives the receiver mode; the statistics do not, because the decoders are not fed, so its decision would rest on half its evidence and would be worse than none.
         let sdr = settings.sdr_mode();
         if sdr {
             f.hint("hint.decoder_off_in_sdr");
@@ -2475,8 +2177,7 @@ fn section_classifier(f: &mut Frame<'_>, settings: &mut Settings, status: &Statu
         f.slider_u32("field.classifier.hold", &mut settings.classifier.hold_time_ms, 0, 30000, "unit.ms");
         f.toggle("field.classifier.detect_cw", &mut settings.classifier.detect_cw);
         f.toggle("field.classifier.detect_rtty", &mut settings.classifier.detect_rtty);
-        // The maritime format is a teleprinter signal with fixed parameters, so
-        // it can only be recognized once the shifted pair itself is.
+        // The maritime format is a teleprinter signal with fixed parameters, so it can only be recognized once the shifted pair itself is.
         f.begin_disabled(!settings.classifier.detect_rtty);
         f.toggle("field.classifier.detect_navtex", &mut settings.classifier.detect_navtex);
         f.end_disabled();
@@ -2491,10 +2192,7 @@ fn section_classifier(f: &mut Frame<'_>, settings: &mut Settings, status: &Statu
 }
 
 /// Call sign resolution.
-///
-/// The database is the only part an operator has to provide, so what was loaded
-/// is stated first: a path that resolves nothing looks exactly like resolution
-/// being switched off, and the two call for opposite actions.
+/// The database is the only part an operator has to provide, so what was loaded is stated first: a path that resolves nothing looks exactly like resolution being switched off, and the two call for opposite actions.
 fn section_callsign(
     f: &mut Frame<'_>,
     settings: &mut Settings,
@@ -2524,8 +2222,7 @@ fn section_callsign(
         f.begin_disabled(settings.callsign.source != CallsignSource::Cty);
         f.text_edit("field.callsign.prefix_db", &mut settings.callsign.prefix_db_path);
         f.end_disabled();
-        // The operator list annotates whatever the prefix database resolved, so
-        // it is useful alongside it rather than only as its replacement.
+        // The operator list annotates whatever the prefix database resolved, so it is useful alongside it rather than only as its replacement.
         f.text_edit("field.callsign.local_db", &mut settings.callsign.local_db_path);
 
         f.begin(Style::row().gap(gap));
@@ -2570,14 +2267,8 @@ fn section_callsign(
 }
 
 /// Stations heard.
-///
-/// The product of a skimmer rather than a convenience. A text panel says what
-/// was sent; this says who is on the band, where, how strongly and how recently,
-/// which is what an operator consults before deciding where to point the
-/// receiver.
-///
-/// Ordered by frequency ascending, so the list reads the way a dial turns and a
-/// row does not move under the pointer when a station is heard again.
+/// The product of a skimmer rather than a convenience. A text panel says what was sent; this says who is on the band, where, how strongly and how recently, which is what an operator consults before deciding where to point the receiver.
+/// Ordered by frequency ascending, so the list reads the way a dial turns and a row does not move under the pointer when a station is heard again.
 fn section_spots(f: &mut Frame<'_>, status: &StatusInfo<'_>, cmd: &mut UiCommands) {
     let active = !status.spots.is_empty();
     let open = f.begin_group("group.spots");
@@ -2603,22 +2294,18 @@ fn section_spots(f: &mut Frame<'_>, status: &StatusInfo<'_>, cmd: &mut UiCommand
         }
 
         for (index, row) in status.spots.iter().enumerate() {
-            // One scope per row: the rows are built from the same keys and would
-            // otherwise share their identity, which is what makes state leak
-            // from one row to the next.
+            // One scope per row: the rows are built from the same keys and would otherwise share their identity, which is what makes state leak from one row to the next.
             f.ui.begin_scope(&format!("spot{}", index));
             f.begin(Style::row().gap(gap).align(Align::Center));
 
-            // The frequency is a target rather than a statement, which is the
-            // shortest path from reading a call to hearing the station.
+            // The frequency is a target rather than a statement, which is the shortest path from reading a call to hearing the station.
             f.begin_disabled(!row.tunable);
             if f.button(&row.frequency) {
                 cmd.tune_spot = Some(index);
             }
             f.end_disabled();
 
-            // An entry resting on one sighting of one token may well be a
-            // misread, and dimming it says so without spending a column.
+            // An entry resting on one sighting of one token may well be a misread, and dimming it says so without spending a column.
             let color = if row.confident {
                 f.ui.theme.text
             } else {
@@ -2639,18 +2326,9 @@ fn section_spots(f: &mut Frame<'_>, status: &StatusInfo<'_>, cmd: &mut UiCommand
 }
 
 /// Headphone monitor.
-///
 /// Two arrangements and they do not share a control.
-///
-/// In the skimmer mode the monitor is a listening aid for the decoders: it
-/// narrows onto the focused keyed carrier and follows it as the tracker moves,
-/// because the reason to listen is to judge whether the detector is centred.
-///
-/// In the receiver mode the receiver chain is the listening path. Its filter,
-/// its detector and its gain loop replace everything here, so the controls that
-/// belong to the narrow filter are dead: leaving them live would let a filter
-/// follow the keying tracker while the operator works a voice signal, which
-/// reproduces the tracker in the headphones as a tone sweeping up the band.
+/// In the skimmer mode the monitor is a listening aid for the decoders: it narrows onto the focused keyed carrier and follows it as the tracker moves, because the reason to listen is to judge whether the detector is centred.
+/// In the receiver mode the receiver chain is the listening path. Its filter, its detector and its gain loop replace everything here, so the controls that belong to the narrow filter are dead: leaving them live would let a filter follow the keying tracker while the operator works a voice signal, which reproduces the tracker in the headphones as a tone sweeping up the band.
 fn section_monitor(
     f: &mut Frame<'_>,
     settings: &mut Settings,
@@ -2662,8 +2340,7 @@ fn section_monitor(
     let open = f.begin_group("group.monitor");
     f.mark_active(active);
     if open {
-        // Feedback is refused rather than merely warned about, so the control
-        // that would arm it is dead while the pair is dangerous.
+        // Feedback is refused rather than merely warned about, so the control that would arm it is dead while the pair is dangerous.
         if status.feedback {
             f.hint("hint.monitor_feedback");
         }
@@ -2673,9 +2350,7 @@ fn section_monitor(
         }
         f.end_disabled();
 
-        // Listening is where the receiver chain runs, so in that mode it is not
-        // a convenience at all: with it off the chain is not built and none of
-        // its settings do anything.
+        // Listening is where the receiver chain runs, so in that mode it is not a convenience at all: with it off the chain is not built and none of its settings do anything.
         let sdr = settings.sdr_mode();
         if sdr {
             f.hint("hint.monitor_is_receiver");
@@ -2693,8 +2368,7 @@ fn section_monitor(
 
         f.slider("field.monitor.volume", &mut settings.audio.monitor_volume, 0.0, 1.0, 2, "");
 
-        // Everything from here to the gain control belongs to the narrow filter
-        // of the skimmer arrangement, which the receiver chain replaces.
+        // Everything from here to the gain control belongs to the narrow filter of the skimmer arrangement, which the receiver chain replaces.
         f.begin_disabled(sdr);
 
         f.toggle("field.monitor.filter", &mut settings.audio.monitor_filter);
@@ -2742,8 +2416,7 @@ fn section_monitor(
 
         f.end_disabled();
 
-        // The gain loop of the skimmer arrangement. In the receiver mode the
-        // chain has its own, with a hang the loop here does not have.
+        // The gain loop of the skimmer arrangement. In the receiver mode the chain has its own, with a hang the loop here does not have.
         f.toggle("field.monitor.agc", &mut settings.dsp.agc_enabled);
         f.begin_disabled(!settings.dsp.agc_enabled);
         f.slider("field.monitor.agc_attack", &mut settings.dsp.agc_attack_ms, 0.1, 500.0, 1, "unit.ms");
@@ -2755,13 +2428,8 @@ fn section_monitor(
 
         f.end_disabled();
 
-        // Readings. Outside every disabled scope, because they state what is
-        // happening rather than offering to change it, and a dimmed reading of
-        // a live value is a lie about whether it is live.
-        //
-        // The band is reported as edges rather than as a width: edges are what
-        // can be compared against the display without arithmetic, and in the
-        // receiver mode they are the filter edges themselves.
+        // Readings. Outside every disabled scope, because they state what is happening rather than offering to change it, and a dimmed reading of a live value is a lie about whether it is live.
+        // The band is reported as edges rather than as a width: edges are what can be compared against the display without arithmetic, and in the receiver mode they are the filter edges themselves.
         let band = match status.listen_band {
             Some((lo, hi)) => format!("{:.0} - {:.0} {}", lo, hi, f.ui.tr("unit.hz")),
             None => f.ui.tr("status.wide_open").to_string(),
@@ -2769,9 +2437,7 @@ fn section_monitor(
         f.readout("field.monitor.band", &band);
         f.hint("hint.monitor_band");
 
-        // Drift is the difference between the two device clocks, expressed as
-        // the correction being applied. A reading pinned at the limit means the
-        // rates are not what the endpoints reported.
+        // Drift is the difference between the two device clocks, expressed as the correction being applied. A reading pinned at the limit means the rates are not what the endpoints reported.
         f.readout(
             "field.monitor.state",
             &format!(
@@ -2794,10 +2460,7 @@ fn section_monitor(
 // ---------------------------------------------------------- replay tab
 
 /// Cyclic recording.
-///
-/// The controls that decide the shape of the ring are separated from the one
-/// that starts it, because the first group takes effect on the next start and
-/// the second is what an operator reaches for while listening.
+/// The controls that decide the shape of the ring are separated from the one that starts it, because the first group takes effect on the next start and the second is what an operator reaches for while listening.
 fn section_record(
     f: &mut Frame<'_>,
     settings: &mut Settings,
@@ -2816,8 +2479,7 @@ fn section_record(
 
         f.begin_disabled(!settings.record.enabled);
 
-        // Readings first: an operator opening this section is normally checking
-        // whether the ring is still turning, not reconfiguring it.
+        // Readings first: an operator opening this section is normally checking whether the ring is still turning, not reconfiguring it.
         f.readout(
             "field.record.state",
             if r.running { "status.recording" } else { "status.stopped" },
@@ -2825,10 +2487,7 @@ fn section_record(
         if !r.current.is_empty() {
             f.readout("field.record.segment", &r.current);
         }
-        // The closed count sits beside the two live figures because it is what
-        // says the ring is turning. A segment that keeps growing while none has
-        // ever closed means the rotation is not happening, and the size alone
-        // cannot distinguish that from a long segment length.
+        // The closed count sits beside the two live figures because it is what says the ring is turning. A segment that keeps growing while none has ever closed means the rotation is not happening, and the size alone cannot distinguish that from a long segment length.
         f.readout(
             "field.record.written",
             &format!(
@@ -2839,9 +2498,7 @@ fn section_record(
             ),
         );
         f.readout("field.record.total", &status.segments_total);
-        // A gap is a block the queue could not take, which is a hole in the
-        // file. Counted rather than hidden: a recording with holes and one
-        // without look identical until somebody tries to decode from it.
+        // A gap is a block the queue could not take, which is a hole in the file. Counted rather than hidden: a recording with holes and one without look identical until somebody tries to decode from it.
         if r.gaps > 0 {
             f.readout("field.record.gaps", &format!("{}", r.gaps));
             f.hint("hint.record_gaps");
@@ -2866,9 +2523,7 @@ fn section_record(
             f.hint("hint.record_needs_audio");
         }
 
-        // Geometry. Applied when the recorder next starts, because the segment
-        // being written was planned from the previous values and a block that
-        // changed size in the middle of a file would be unreadable.
+        // Geometry. Applied when the recorder next starts, because the segment being written was planned from the previous values and a block that changed size in the middle of a file would be unreadable.
         f.begin_disabled(r.running);
         f.text_edit("field.record.path", &mut settings.record.path);
         f.slider_u32(
@@ -2903,9 +2558,7 @@ fn section_record(
 }
 
 /// Playback of the ring.
-///
-/// The transport sits above the timeline because it is what an operator uses
-/// most: scrubbing is occasional, stepping back over a call sign is not.
+/// The transport sits above the timeline because it is what an operator uses most: scrubbing is occasional, stepping back over a call sign is not.
 fn section_replay(f: &mut Frame<'_>, status: &StatusInfo<'_>, cmd: &mut UiCommands) {
     let active = status.replay_active;
     let open = f.begin_group("group.replay");
@@ -2929,9 +2582,7 @@ fn section_replay(f: &mut Frame<'_>, status: &StatusInfo<'_>, cmd: &mut UiComman
                 }
             }
             Some(r) => {
-                // Position first. It is the one reading an operator checks
-                // constantly, and burying it under the transport would mean
-                // reading past the buttons every time.
+                // Position first. It is the one reading an operator checks constantly, and burying it under the transport would mean reading past the buttons every time.
                 let seconds = r.seconds(status.replay_block_seconds);
                 let total = r.blocks as f64 * status.replay_block_seconds;
                 f.readout(
@@ -2945,22 +2596,19 @@ fn section_replay(f: &mut Frame<'_>, status: &StatusInfo<'_>, cmd: &mut UiComman
                     f.label_dim(&r.error);
                 }
 
-                // The timeline is a control rather than a picture, so it sits
-                // among the transport rather than at the end of the group.
+                // The timeline is a control rather than a picture, so it sits among the transport rather than at the end of the group.
                 f.custom(TAG_TIMELINE, Style::row().height_px(f.ui.m(34.0)));
                 f.hint("hint.replay_scrub");
 
                 f.begin(Style::row().gap(gap));
                 if f.button("action.rewind") {
-                    // Ten blocks, which at the default is five seconds: far
-                    // enough to catch a call sign that was just missed, short
-                    // enough that two presses do not overshoot the exchange.
+                    // Ten blocks, which at the default is five seconds: far enough to catch a call sign that was just missed, short enough that two presses do not overshoot the exchange.
                     cmd.replay_step = Some(-10);
                 }
                 if f.button("action.back") {
                     cmd.replay_step = Some(-1);
                 }
-                if f.button(if r.playing { "action.pause" } else { "action.play" }) {
+                if f.icon_button("play", if r.playing { Icon::Pause } else { Icon::Play }) {
                     cmd.replay_play = Some(!r.playing);
                 }
                 if f.button("action.forward") {
@@ -2975,14 +2623,8 @@ fn section_replay(f: &mut Frame<'_>, status: &StatusInfo<'_>, cmd: &mut UiComman
                 }
                 f.end();
 
-                // Every control below reads its value out of the stream and
-                // reports a change as a command. The stream is the one place the
-                // transport state lives, so a control cannot come to disagree
-                // with what is actually playing.
-                //
-                // The slider bounds are the ones the stream clamps to rather
-                // than literals of their own: a slider offering a rate the
-                // stream refuses would show a value nothing is playing at.
+                // Every control below reads its value out of the stream and reports a change as a command. The stream is the one place the transport state lives, so a control cannot come to disagree with what is actually playing.
+                // The slider bounds are the ones the stream clamps to rather than literals of their own: a slider offering a rate the stream refuses would show a value nothing is playing at.
                 let mut speed = r.speed;
                 if f.slider("field.replay.speed", &mut speed, SPEED_MIN, SPEED_MAX, 2, "") {
                     cmd.replay_speed = Some(speed);
@@ -3017,8 +2659,7 @@ fn section_segments(
 
         f.enum_combo("field.export.format", &mut settings.record.export_format);
         f.hint("hint.export_format");
-        // Bit depth applies to the uncompressed container alone. The other two
-        // define their own sample layout, so the control would be inert.
+        // Bit depth applies to the uncompressed container alone. The other two define their own sample layout, so the control would be inert.
         f.begin_disabled(
             settings.record.export_format != crate::config::settings::ExportFormat::Wav,
         );
@@ -3041,9 +2682,7 @@ fn section_segments(
         }
 
         for (index, entry) in status.segments.iter().enumerate() {
-            // One scope per row: the rows are built from the same keys and
-            // would otherwise share their identity, which is what makes state
-            // leak from one row to the next.
+            // One scope per row: the rows are built from the same keys and would otherwise share their identity, which is what makes state leak from one row to the next.
             f.ui.begin_scope(&format!("seg{}", index));
             f.begin(Style::row().gap(gap).align(Align::Center));
 
@@ -3073,7 +2712,6 @@ fn section_segments(
 }
 
 /// Seconds as hours, minutes and seconds.
-///
 /// Fixed width, so a position readout does not shift as it crosses a minute.
 fn clock(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
@@ -3083,10 +2721,7 @@ fn clock(seconds: f64) -> String {
 // -------------------------------------------------------- settings tab
 
 /// Controls that configure the application rather than the receiver.
-///
-/// Kept off the composable tabs on purpose. Several of them decide how the
-/// panel itself behaves, and one of them decides what the panel contains, so a
-/// composition that omitted them would leave no way back.
+/// Kept off the composable tabs on purpose. Several of them decide how the panel itself behaves, and one of them decides what the panel contains, so a composition that omitted them would leave no way back.
 fn application(
     f: &mut Frame<'_>,
     settings: &mut Settings,
@@ -3109,9 +2744,7 @@ fn application(
         f.slider("field.ui.scale", &mut settings.ui.scale, 0.5, 3.0, 2, "");
         f.slider("field.ui.font", &mut settings.ui.font_size_pt, 6.0, 32.0, 1, "unit.pt");
         f.slider("field.ui.decode_font", &mut settings.ui.decode_font_size_pt, 6.0, 40.0, 1, "unit.pt");
-        // Coverage shaping is applied when a glyph is rasterized, and the cache
-        // is keyed by size rather than by gamma, so a change reaches the glyphs
-        // that are drawn next rather than the ones already in the atlas.
+        // Coverage shaping is applied when a glyph is rasterized, and the cache is keyed by size rather than by gamma, so a change reaches the glyphs that are drawn next rather than the ones already in the atlas.
         f.slider("field.ui.text_gamma", &mut settings.ui.text_gamma, 0.5, 3.0, 2, "");
         f.hint("hint.restart");
         f.readout(
@@ -3124,14 +2757,12 @@ fn application(
 
     if f.begin_group("group.application") {
         f.toggle("field.ui.vsync", &mut settings.ui.vsync);
-        // With vertical synchronization on the present call already paces the
-        // loop; a second limiter can only make it slower.
+        // With vertical synchronization on the present call already paces the loop; a second limiter can only make it slower.
         f.begin_disabled(settings.ui.vsync);
         f.slider_u32("field.ui.target_fps", &mut settings.ui.target_fps, 0, 480, "unit.fps");
         f.end_disabled();
 
-        // The presentation mode is chosen when the swapchain is built, and the
-        // automatic setting derives it from the synchronization toggle above.
+        // The presentation mode is chosen when the swapchain is built, and the automatic setting derives it from the synchronization toggle above.
         f.enum_combo("field.app.present_mode", &mut settings.render.present_mode);
         f.slider_u32("field.app.frames_in_flight", &mut settings.render.frames_in_flight, 1, 4, "");
         f.toggle("field.app.validation", &mut settings.render.validation);
@@ -3142,8 +2773,7 @@ fn application(
         let mut level = LogLevelCfg::from_level(settings.log.level);
         if f.enum_combo("field.app.log_level", &mut level) {
             settings.log.level = level.to_level();
-            // Applied immediately rather than at the next start: the reason to
-            // raise the level is almost always a fault happening right now.
+            // Applied immediately rather than at the next start: the reason to raise the level is almost always a fault happening right now.
             cmd.log_level = Some(settings.log.level);
         }
 
@@ -3155,9 +2785,7 @@ fn application(
             "field.app.max_lines",
             &format!("{} {}", status.log_lines, f.ui.tr("unit.lines")),
         );
-        // Two areas the operator can hand back to the display. The strip and
-        // the text panel are the largest things in the window that are not the
-        // spectrum, and an operator watching one frequency wants neither.
+        // Two areas the operator can hand back to the display. The strip and the text panel are the largest things in the window that are not the spectrum, and an operator watching one frequency wants neither.
         f.toggle("field.ui.show_meter", &mut settings.ui.show_meter);
         f.toggle("field.ui.show_decode_log", &mut settings.ui.show_decode_log);
         f.toggle("field.ui.debug_overlay", &mut settings.ui.show_debug_overlay);
@@ -3166,12 +2794,19 @@ fn application(
 }
 
 /// Chrome and density.
-///
-/// Nothing here changes what the application measures. It changes how much of
-/// the drawing is decoration and how the few marks that remain are used, which
-/// is a matter the operator settles once and then stops thinking about.
+/// Nothing here changes what the application measures. It changes how much of the drawing is decoration and how the few marks that remain are used, which is a matter the operator settles once and then stops thinking about.
 fn appearance(f: &mut Frame<'_>, settings: &mut Settings, cmd: &mut UiCommands) {
     if f.begin_group("group.appearance") {
+        // The accent lives in the interface section of the configuration and is read from there on every frame, so a pick shows on the next one.
+        f.begin_labelled("field.look.accent");
+        let mut accent = Color::hex(settings.ui.accent_rgb);
+        if f.swatch("accent", &mut accent, &ACCENTS) {
+            let [r, g, b, _] = accent.0;
+            settings.ui.accent_rgb = (r as u32) << 16 | (g as u32) << 8 | b as u32;
+        }
+        f.spacer(1.0);
+        f.end();
+
         let a = &mut settings.appearance;
 
         if f.toggle("field.look.custom_frame", &mut a.custom_frame) {
@@ -3206,6 +2841,7 @@ fn appearance(f: &mut Frame<'_>, settings: &mut Settings, cmd: &mut UiCommands) 
         f.slider("field.look.popup_shade", &mut a.popup_shade, 0.0, 0.6, 2, "");
         f.hint("hint.look_shade");
         f.toggle("field.look.splitter_grip", &mut a.splitter_grip);
+        f.toggle("field.look.show_hints", &mut a.show_hints);
         f.slider("field.look.hint_scale", &mut a.hint_scale, 0.6, 1.0, 2, "");
         f.slider("field.look.separator_alpha", &mut a.separator_alpha, 0.1, 1.0, 2, "");
 
@@ -3222,9 +2858,7 @@ fn data_area(f: &mut Frame<'_>, settings: &mut Settings) {
     if f.begin_group("group.data_area") {
         let a = &mut settings.appearance;
 
-        // The background is a colour and there is no colour control in this
-        // interface, so it is stated in the configuration file. Saying so is
-        // better than offering three sliders for one value nobody adjusts twice.
+        // The background is stated in the configuration file. A palette of accents holds no background, and three sliders for one value nobody adjusts twice are not worth their rows.
         f.readout("field.look.data_background", &format!("{:06X}", a.data_background_rgb));
 
         f.toggle("field.look.axis_gutters", &mut a.axis_gutters);
@@ -3256,21 +2890,9 @@ fn data_area(f: &mut Frame<'_>, settings: &mut Settings) {
 }
 
 /// Editor for the composition of the four composable tabs.
-///
-/// The tab is chosen with the same strip the toolbar uses, not with a list. A
-/// list would name the tabs in one place while the strip names them in another,
-/// and the operator would have to match the two before anything below made
-/// sense; the strip simply shows the set and marks the one being edited.
-///
-/// Order matters as much as membership, so the list offers movement rather than
-/// only presence. A section may be placed on several tabs; it carries the same
-/// settings in each, because the settings belong to the receiver and the tab is
-/// only a view onto them. The defaults do not do this, because a control in two
-/// places invites the belief that they are two controls.
-///
-/// A restore is offered per tab. Without one an emptied tab is indistinguishable
-/// from a lost one, and the only way back would be through the configuration
-/// file, which is the wrong place to recover from an interface action.
+/// The tab is chosen with the same strip the toolbar uses, not with a list. A list would name the tabs in one place while the strip names them in another, and the operator would have to match the two before anything below made sense; the strip simply shows the set and marks the one being edited.
+/// Order matters as much as membership, so the list offers movement rather than only presence. A section may be placed on several tabs; it carries the same settings in each, because the settings belong to the receiver and the tab is only a view onto them. The defaults do not do this, because a control in two places invites the belief that they are two controls.
+/// A restore is offered per tab. Without one an emptied tab is indistinguishable from a lost one, and the only way back would be through the configuration file, which is the wrong place to recover from an interface action.
 fn layout_editor(
     f: &mut Frame<'_>,
     settings: &mut Settings,
@@ -3286,13 +2908,13 @@ fn layout_editor(
         *editing_tab = (*editing_tab).min(PANEL_TABS - 1);
         f.hint("hint.layout");
 
-        // The order is edited through an intent recorded here and applied after
-        // the rows are declared: mutating the list while iterating it would
-        // shift the rows still to come.
+        // The order is edited through an intent recorded here and applied after the rows are declared: mutating the list while iterating it would shift the rows still to come.
         let present: Vec<PanelSection> = settings.panel.sections(*editing_tab).to_vec();
-        let mut move_up: Option<usize> = None;
-        let mut move_down: Option<usize> = None;
+        let mut moved: Option<(usize, usize)> = None;
         let mut remove: Option<usize> = None;
+        // Every row is one control row high, so the handle is told one pitch for all of them: the row and the gap behind it.
+        let pitch = f.ui.m(f.ui.theme.row_height) + gap;
+        let extents = vec![pitch; present.len()];
 
         if present.is_empty() {
             f.hint("hint.layout_empty");
@@ -3301,6 +2923,10 @@ fn layout_editor(
             f.ui.begin_scope(&format!("layout{}", which.to_config()));
             f.begin(Style::row().gap(gap).align(Align::Center));
 
+            // The scope is keyed by the section, so the handle travels with its row and the drag survives the reorder it causes.
+            if let Some(to) = f.grip("grip", index, &extents) {
+                moved = Some((index, to));
+            }
             let color = f.ui.theme.text;
             f.label_styled(
                 which.key(),
@@ -3309,17 +2935,7 @@ fn layout_editor(
                 TextAlign::Left,
                 Style::row().grow(1.0).shrink(1.0),
             );
-            f.begin_disabled(index == 0);
-            if f.button_flat("action.up") {
-                move_up = Some(index);
-            }
-            f.end_disabled();
-            f.begin_disabled(index + 1 >= present.len());
-            if f.button_flat("action.down") {
-                move_down = Some(index);
-            }
-            f.end_disabled();
-            if f.button_flat("action.close") {
+            if f.icon_button("remove", Icon::Close) {
                 remove = Some(index);
             }
 
@@ -3327,9 +2943,7 @@ fn layout_editor(
             f.ui.end_scope();
         }
 
-        // Sections not already on this tab. An empty remainder means the tab
-        // holds everything, and the control says so by being dead rather than
-        // by vanishing.
+        // Sections not already on this tab. An empty remainder means the tab holds everything, and the control says so by being dead rather than by vanishing.
         let missing: Vec<PanelSection> = PanelSection::all()
             .into_iter()
             .filter(|s| !present.contains(s))
@@ -3339,8 +2953,7 @@ fn layout_editor(
         let mut append: Option<PanelSection> = None;
         if missing.is_empty() {
             f.begin_disabled(true);
-            // The combo needs at least one entry to lay out; a placeholder keeps
-            // the row the same height as it is when the list has content.
+            // The combo needs at least one entry to lay out; a placeholder keeps the row the same height as it is when the list has content.
             let none = ["enum.none"];
             let mut zero = 0usize;
             f.combo("field.layout.add", &mut zero, &none);
@@ -3363,12 +2976,10 @@ fn layout_editor(
         f.end();
 
         if let Some(list) = settings.panel.sections_mut(*editing_tab) {
-            if let Some(i) = move_up {
-                list.swap(i - 1, i);
-            }
-            if let Some(i) = move_down {
-                if i + 1 < list.len() {
-                    list.swap(i, i + 1);
+            if let Some((from, to)) = moved {
+                if from < list.len() {
+                    let section = list.remove(from);
+                    list.insert(to.min(list.len()), section);
                 }
             }
             if let Some(i) = remove {
@@ -3387,14 +2998,8 @@ fn layout_editor(
 }
 
 /// Settings that differ from the values the build ships with.
-///
-/// The one group that answers a question about the whole configuration rather
-/// than about one section. Two hundred settings mean a receiver can behave
-/// strangely for a reason nothing on any panel states, and the list of what has
-/// been touched is the shortest path to it.
-///
-/// Read only. A control that reset an entry from here would be a second way to
-/// change a setting, and the section that owns it is where it belongs.
+/// The one group that answers a question about the whole configuration rather than about one section. Two hundred settings mean a receiver can behave strangely for a reason nothing on any panel states, and the list of what has been touched is the shortest path to it.
+/// Read only. A control that reset an entry from here would be a second way to change a setting, and the section that owns it is where it belongs.
 fn deviations(f: &mut Frame<'_>, status: &StatusInfo<'_>) {
     let count = status.deviations.len();
     let open = f.begin_group("group.deviations");
@@ -3449,8 +3054,7 @@ fn status_bar(f: &mut Frame<'_>, settings: &Settings, status: &StatusInfo<'_>, h
     let state = if !status.audio.error.is_empty() {
         status.audio.error.clone()
     } else if status.audio_running {
-        // The silent marker matters for a loopback stream: an endpoint with no
-        // playback looks exactly like a dead device otherwise.
+        // The silent marker matters for a loopback stream: an endpoint with no playback looks exactly like a dead device otherwise.
         format!(
             "{}   {} {} {}{} {}{}",
             if settings.audio.device_name.is_empty() {
@@ -3474,9 +3078,7 @@ fn status_bar(f: &mut Frame<'_>, settings: &Settings, status: &StatusInfo<'_>, h
     };
     f.label_dim(&state);
 
-    // The transceiver gets an indicator of its own rather than a share of the
-    // audio one. The two fail independently, and a link that stalled while the
-    // sound card keeps running is precisely the case worth seeing.
+    // The transceiver gets an indicator of its own rather than a share of the audio one. The two fail independently, and a link that stalled while the sound card keeps running is precisely the case worth seeing.
     if settings.rig.enabled {
         f.separator_vertical();
         let rig_color = if !status.rig.error.is_empty() {
@@ -3497,9 +3099,7 @@ fn status_bar(f: &mut Frame<'_>, settings: &Settings, status: &StatusInfo<'_>, h
 
     f.separator_vertical();
 
-    // The recorder gets an indicator of its own. A ring that stopped because
-    // the disk filled is exactly the condition an operator has to notice
-    // without opening a tab.
+    // The recorder gets an indicator of its own. A ring that stopped because the disk filled is exactly the condition an operator has to notice without opening a tab.
     if status.recorder.running || status.replay_active {
         f.separator_vertical();
         let (text, color) = if status.replay_active {
@@ -3546,16 +3146,14 @@ fn status_bar(f: &mut Frame<'_>, settings: &Settings, status: &StatusInfo<'_>, h
     let channels_text = format!("{} {}", status.decoder.cw_channels, f.ui.tr("unit.channels"));
     f.label_mono(&channels_text, dim, TextAlign::Left, Style::row());
 
-    // Stated only while there is something in the list. A permanent nought would
-    // be noise, and its absence says nothing has been recognized yet.
+    // Stated only while there is something in the list. A permanent nought would be noise, and its absence says nothing has been recognized yet.
     if !status.spots.is_empty() {
         f.separator_vertical();
         let spots = format!("{} {}", status.spots.len(), f.ui.tr("unit.spots"));
         f.label_mono(&spots, f.ui.theme.accent, TextAlign::Left, Style::row());
     }
 
-    // The magnification is only stated when it is in force. A permanent reading
-    // of one would be noise; an absent one says the whole span is on screen.
+    // The magnification is only stated when it is in force. A permanent reading of one would be noise; an absent one says the whole span is on screen.
     if !status.view_full {
         f.separator_vertical();
         let span = if status.view_span_hz >= 2000.0 {
@@ -3571,17 +3169,13 @@ fn status_bar(f: &mut Frame<'_>, settings: &Settings, status: &StatusInfo<'_>, h
         let cursor_text = format!("{:.0} {}", hz, f.ui.tr("unit.hz"));
         f.label_mono(&cursor_text, f.ui.theme.accent, TextAlign::Left, Style::row());
 
-        // Dimmer than the frequency. The frequency is what the pointer is aimed
-        // at and the level is what happens to be there, so they are not two
-        // statements of equal weight.
+        // Dimmer than the frequency. The frequency is what the pointer is aimed at and the level is what happens to be there, so they are not two statements of equal weight.
         if let Some(db) = status.cursor_db {
             let level = format!("{:.0} {}", db, f.ui.tr("unit.db"));
             f.label_mono(&level, f.ui.theme.text_dim, TextAlign::Left, Style::row());
         }
 
-        // The difference against the reference, which is the whole reason to
-        // place one: a shift is measured rather than read, and reading two
-        // absolute figures and subtracting them is what the marker removes.
+        // The difference against the reference, which is the whole reason to place one: a shift is measured rather than read, and reading two absolute figures and subtracting them is what the marker removes.
         if let Some(delta) = status.reference_delta_hz {
             let text = format!("{:+.0} {}", delta, f.ui.tr("unit.hz"));
             f.label_mono(&text, f.ui.theme.text, TextAlign::Left, Style::row());
@@ -3590,9 +3184,7 @@ fn status_bar(f: &mut Frame<'_>, settings: &Settings, status: &StatusInfo<'_>, h
 
     f.spacer(1.0);
 
-    // Fixed width fields. A count that grows by one digit would otherwise shift
-    // everything to its left, and the right hand end of the bar is exactly
-    // where an operator glances without reading.
+    // Fixed width fields. A count that grows by one digit would otherwise shift everything to its left, and the right hand end of the bar is exactly where an operator glances without reading.
     let rate = format!(
         "{:>6} {}  FFT {:>5}  xrun {:>4}",
         status.source_rate,
@@ -3602,18 +3194,21 @@ fn status_bar(f: &mut Frame<'_>, settings: &Settings, status: &StatusInfo<'_>, h
     );
     f.label_mono(&rate, dim, TextAlign::Right, Style::row());
     f.separator_vertical();
+    // Coordinated time, the clock a station log is kept in. Fixed width, so nothing beside it moves.
+    let (hour, minute, second) = crate::platform::utc_time_hms();
+    let utc = format!("{:02}:{:02}:{:02}Z", hour, minute, second);
+    f.label_mono(&utc, text, TextAlign::Right, Style::row());
+    f.separator_vertical();
     let fps_text = format!("{:>3.0} {}", status.fps, f.ui.tr("unit.fps"));
     f.label_mono(&fps_text, text, TextAlign::Right, Style::row());
     f.end();
 }
 
-/// Diagnostic block. Not part of the tree: the layout model has no absolute
-/// positioning, and a sibling would take real space away from the display.
+/// Diagnostic block. Not part of the tree: the layout model has no absolute positioning, and a sibling would take real space away from the display.
 fn overlay(f: &mut Frame<'_>, status: &StatusInfo<'_>) {
     let mut lines = vec![
         format!("fps {:.1}   worst {:.2} ms", status.fps, status.worst_ms),
-        // Nought means the reading is absent rather than instantaneous, which is
-        // why the two cases are worded differently.
+        // Nought means the reading is absent rather than instantaneous, which is why the two cases are worded differently.
         if status.gpu_ms > 0.0 {
             format!(
                 "gpu {:.2} ms   worst {:.2} ms",
@@ -3648,11 +3243,7 @@ fn overlay(f: &mut Frame<'_>, status: &StatusInfo<'_>) {
             "complex {}   nyquist {:.0} Hz   bin {:.2} Hz   view {:.0} Hz",
             status.complex_signal, status.nyquist_hz, status.bin_hz, status.view_span_hz
         ),
-        // Here rather than in the panel because all three answer one question:
-        // whether a picture that looks wrong is a display fault or a signal.
-        // The mirror says which way the axis runs, the working point says which
-        // frequency the view is being held around, and the anchor says where the
-        // keying detector was pointed before its own loop moved it.
+        // Here rather than in the panel because all three answer one question: whether a picture that looks wrong is a display fault or a signal. The mirror says which way the axis runs, the working point says which frequency the view is being held around, and the anchor says where the keying detector was pointed before its own loop moved it.
         format!(
             "mirrored {}   working {:.0} Hz   cw anchor {:.0} Hz",
             status.mirrored, status.working_hz, status.decoder.tone_hz

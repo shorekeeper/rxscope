@@ -1,18 +1,7 @@
 //! Decoded text buffer.
-//!
-//! Text arrives one character at a time and has no structure of its own, so the
-//! log breaks it into lines on a line feed, on a width limit, and on a pause
-//! long enough that the next character clearly belongs to a new transmission.
-//! Each finished line keeps the wall clock time, the mode and the frequency that
-//! produced it.
-//!
-//! Several carriers are decoded at once, so several lines are under construction
-//! at once. A line is therefore keyed by the channel that feeds it: interleaving
-//! two stations into one line would destroy both, and the frequency column is
-//! what lets the operator tell them apart afterwards.
-//!
-//! The transcript file is written line by line and flushed immediately: an
-//! operator who loses the application to a crash still wants the traffic.
+//! Text arrives one character at a time and has no structure of its own, so the log breaks it into lines on a line feed, on a width limit, and on a pause long enough that the next character clearly belongs to a new transmission. Each finished line keeps the wall clock time, the mode and the frequency that produced it.
+//! Several carriers are decoded at once, so several lines are under construction at once. A line is therefore keyed by the channel that feeds it: interleaving two stations into one line would destroy both, and the frequency column is what lets the operator tell them apart afterwards.
+//! The transcript file is written line by line and flushed immediately: an operator who loses the application to a crash still wants the traffic.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -20,15 +9,13 @@ use std::path::Path;
 
 use super::Mode;
 
-/// Characters after which a line is broken even without a line feed. Chosen so
-/// a line still fits a narrow panel at a large font.
+/// Characters after which a line is broken even without a line feed. Chosen so a line still fits a narrow panel at a large font.
 const WRAP_WIDTH: usize = 96;
 
 /// Seconds of silence that end the current line.
 const IDLE_BREAK_S: f32 = 8.0;
 
-/// Lines under construction at once. One more than the channel ceiling, so the
-/// teleprinter path always has a slot of its own.
+/// Lines under construction at once. One more than the channel ceiling, so the teleprinter path always has a slot of its own.
 const MAX_PENDING: usize = 20;
 
 #[derive(Debug, Clone)]
@@ -46,10 +33,7 @@ pub struct DecodeLine {
 
 impl DecodeLine {
     /// Hours and minutes, with the marker that says which clock.
-    ///
-    /// The marker costs one character and removes the one ambiguity a stamp can
-    /// carry. A reader who assumes the wrong clock is out by a whole number of
-    /// hours, which is worse than no stamp because it looks correct.
+    /// The marker costs one character and removes the one ambiguity a stamp can carry. A reader who assumes the wrong clock is out by a whole number of hours, which is worse than no stamp because it looks correct.
     pub fn stamp(&self) -> String {
         format!("{:02}{:02}z", self.hour, self.minute)
     }
@@ -96,10 +80,7 @@ pub struct DecodeLog {
     transcript: Option<File>,
     total_chars: u64,
     /// Lines appended since the log was created.
-    ///
-    /// The buffer discards its oldest, so its length says nothing about how many
-    /// lines have gone through it. A consumer that wants to see each finished
-    /// line exactly once compares against this rather than against the length.
+    /// The buffer discards its oldest, so its length says nothing about how many lines have gone through it. A consumer that wants to see each finished line exactly once compares against this rather than against the length.
     appended: u64,
 }
 
@@ -133,9 +114,7 @@ impl DecodeLog {
         }
     }
 
-    /// Finished lines, oldest first. The iterator is double ended so a view
-    /// that lays out from the bottom can walk backwards without copying the
-    /// buffer, which matters when it holds a few thousand lines.
+    /// Finished lines, oldest first. The iterator is double ended so a view that lays out from the bottom can walk backwards without copying the buffer, which matters when it holds a few thousand lines.
     pub fn lines(&self) -> impl DoubleEndedIterator<Item = &DecodeLine> + '_ {
         self.lines.iter()
     }
@@ -157,8 +136,7 @@ impl DecodeLog {
         self.appended
     }
 
-    /// Lines still being assembled, one per active channel. Shown at the bottom
-    /// of the view so text appears as it decodes rather than a line at a time.
+    /// Lines still being assembled, one per active channel. Shown at the bottom of the view so text appears as it decodes rather than a line at a time.
     pub fn pending(&self) -> &[PendingLine] {
         &self.pending
     }
@@ -172,9 +150,7 @@ impl DecodeLog {
         let slot = match self.pending.iter().position(|p| p.channel == channel) {
             Some(i) => i,
             None => {
-                // A bank at its ceiling plus the teleprinter path cannot exceed
-                // the capacity, so this only triggers after a configuration
-                // change; the oldest line is finished to make room.
+                // A bank at its ceiling plus the teleprinter path cannot exceed the capacity, so this only triggers after a configuration change; the oldest line is finished to make room.
                 if self.pending.len() >= MAX_PENDING {
                     let oldest = self
                         .pending
@@ -199,8 +175,7 @@ impl DecodeLog {
             }
         };
 
-        // The frequency of a line follows the detector: it drifts while the line
-        // is assembled and the last reading is the one worth recording.
+        // The frequency of a line follows the detector: it drifts while the line is assembled and the last reading is the one worth recording.
         self.pending[slot].hz = hz;
         self.pending[slot].mode = mode;
         self.pending[slot].idle = 0.0;
@@ -215,8 +190,7 @@ impl DecodeLog {
                 self.flush(slot);
                 continue;
             }
-            // Control codes other than the line feed carry no meaning here and
-            // would corrupt the display width.
+            // Control codes other than the line feed carry no meaning here and would corrupt the display width.
             if (ch as u32) < 0x20 {
                 continue;
             }
@@ -229,8 +203,7 @@ impl DecodeLog {
         self.drop_empty();
     }
 
-    /// Advances the idle timers. A long pause closes a line so the next
-    /// transmission on that channel starts with its own timestamp.
+    /// Advances the idle timers. A long pause closes a line so the next transmission on that channel starts with its own timestamp.
     pub fn tick(&mut self, dt: f32) {
         let mut i = 0usize;
         while i < self.pending.len() {
@@ -265,8 +238,7 @@ impl DecodeLog {
         }
     }
 
-    /// Records a status note rather than received traffic. Used for mode
-    /// changes and for decoder faults.
+    /// Records a status note rather than received traffic. Used for mode changes and for decoder faults.
     pub fn push_note(&mut self, text: &str) {
         let (h, m, s) = crate::platform::utc_time_hms();
         self.append(DecodeLine {
@@ -285,8 +257,7 @@ impl DecodeLog {
         self.pending.clear();
     }
 
-    /// Moves the text of one slot into the finished buffer, leaving the slot in
-    /// place so the channel keeps its position in the display.
+    /// Moves the text of one slot into the finished buffer, leaving the slot in place so the channel keeps its position in the display.
     fn flush(&mut self, slot: usize) {
         if slot >= self.pending.len() || self.pending[slot].text.is_empty() {
             return;
@@ -306,8 +277,7 @@ impl DecodeLog {
         self.append(line);
     }
 
-    /// Removes slots that carry nothing and have been quiet long enough that the
-    /// channel is unlikely to add to them.
+    /// Removes slots that carry nothing and have been quiet long enough that the channel is unlikely to add to them.
     fn drop_empty(&mut self) {
         self.pending
             .retain(|p| !p.text.is_empty() || p.idle < IDLE_BREAK_S);

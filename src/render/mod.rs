@@ -1,29 +1,10 @@
 //! Vulkan renderer facade.
-//!
-//! Ownership chain: `Instance` owns the loader, the instance handle and the
-//! instance level dispatch table; `Device` owns the logical device, the queues
-//! and the device level table; `Surface` owns the surface; `Swapchain` owns the
-//! images, views, render pass and framebuffers. Frames own the per frame command
-//! buffers, the dynamic geometry buffers and the staging buffer used for texture
-//! updates.
-//!
-//! Threading: every call into the API happens on the interface thread. The
-//! capture and processing threads never touch it and hand their data over
-//! through the queued upload path called from here, which keeps the queue usage
-//! single threaded and removes the need for external synchronization on command
-//! pools.
-//!
+//! Ownership chain: `Instance` owns the loader, the instance handle and the instance level dispatch table; `Device` owns the logical device, the queues and the device level table; `Surface` owns the surface; `Swapchain` owns the images, views, render pass and framebuffers. Frames own the per frame command buffers, the dynamic geometry buffers and the staging buffer used for texture updates.
+//! Threading: every call into the API happens on the interface thread. The capture and processing threads never touch it and hand their data over through the queued upload path called from here, which keeps the queue usage single threaded and removes the need for external synchronization on command pools.
 //! Texture updates come in three forms.
-//!
 //! The immediate copy blocks on its own fence and is used only while loading.
-//!
-//! The queued copy appends the payload to a per frame staging buffer and records
-//! the copy at the head of the frame command buffer, which is what the glyph
-//! atlas and the waterfall use: no stall and no extra submission.
-//!
-//! The queued clear records a clear command instead. It exists because a whole
-//! waterfall texture is megabytes, and clearing it through the copy path would
-//! move those megabytes twice through host memory to write nothing but nought.
+//! The queued copy appends the payload to a per frame staging buffer and records the copy at the head of the frame command buffer, which is what the glyph atlas and the waterfall use: no stall and no extra submission.
+//! The queued clear records a clear command instead. It exists because a whole waterfall texture is megabytes, and clearing it through the copy path would move those megabytes twice through host memory to write nothing but nought.
 
 pub mod batch;
 pub mod device;
@@ -55,19 +36,14 @@ use texture::TextureStore;
 use vk::*;
 
 /// Initial size of the per frame staging buffer.
-///
-/// It grows on demand; this covers a full glyph atlas row plus several waterfall
-/// lines, which is the ordinary per frame volume.
+/// It grows on demand; this covers a full glyph atlas row plus several waterfall lines, which is the ordinary per frame volume.
 const STAGING_INITIAL_BYTES: usize = 256 * 1024;
 
 /// Entries in the palette texture bound at the auxiliary slot.
 const PALETTE_ENTRIES: u32 = 256;
 
 /// Frames the device side peak is held over before it is republished.
-///
-/// Sixty four is about a second at the ordinary rate, which matches the interval
-/// the processor side clock measures over so the two readings describe comparable
-/// windows.
+/// Sixty four is about a second at the ordinary rate, which matches the interval the processor side clock measures over so the two readings describe comparable windows.
 const GPU_PEAK_WINDOW: u32 = 64;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -78,15 +54,10 @@ pub struct RenderStats {
     pub uploads: u32,
     pub upload_bytes: u32,
     /// Whole texture clears recorded this frame.
-    ///
-    /// Counted apart from the copies because they carry no bytes: a clear that
-    /// showed up as a nought byte upload would make the upload figure look like
-    /// a fault.
+    /// Counted apart from the copies because they carry no bytes: a clear that showed up as a nought byte upload would make the upload figure look like a fault.
     pub clears: u32,
     /// Device side frame time in milliseconds, nought when not measured.
-    ///
-    /// One frame behind the processor side figure, because a query can only be
-    /// read once the submission that wrote it has completed.
+    /// One frame behind the processor side figure, because a query can only be read once the submission that wrote it has completed.
     pub gpu_ms: f32,
     /// Worst device side frame of the last window.
     pub gpu_worst_ms: f32,
@@ -96,10 +67,7 @@ pub struct RenderStats {
 }
 
 /// One texture operation waiting to be recorded at the head of the frame.
-///
-/// One list of both kinds rather than two lists, because the order matters: a
-/// clear queued after a copy must not be recorded before it, and two lists would
-/// lose that relation.
+/// One list of both kinds rather than two lists, because the order matters: a clear queued after a copy must not be recorded before it, and two lists would lose that relation.
 enum PendingWork {
     Copy {
         texture: TextureId,
@@ -140,8 +108,7 @@ pub struct Renderer {
     aux_set: VkDescriptorSet,
     /// Two queries per frame slot, or the null handle when not measuring.
     query_pool: VkQueryPool,
-    /// False for a slot that has not been submitted since the pool was created,
-    /// whose queries therefore hold nothing.
+    /// False for a slot that has not been submitted since the pool was created, whose queries therefore hold nothing.
     slot_timed: Vec<bool>,
     gpu_ms: f32,
     gpu_peak_ms: f32,
@@ -184,19 +151,13 @@ impl Renderer {
         let mut textures =
             TextureStore::new(&device, pipeline.descriptor_layout, cfg.max_textures)?;
 
-        // The palette is created before anything else and bound for the whole
-        // session. The fragment shader names it statically, so a set must be
-        // bound whether or not the waterfall is drawn in a given frame.
-        //
-        // Linear filtering rather than nearest: the shader samples it at a
-        // continuous coordinate, and nearest would quantize a smooth gradient to
-        // the two hundred and fifty six entries the table happens to hold.
+        // The palette is created before anything else and bound for the whole session. The fragment shader names it statically, so a set must be bound whether or not the waterfall is drawn in a given frame.
+        // Linear filtering rather than nearest: the shader samples it at a continuous coordinate, and nearest would quantize a smooth gradient to the two hundred and fifty six entries the table happens to hold.
         let flat = vec![0u8; PALETTE_ENTRIES as usize * 4];
         let palette = textures.create_rgba8(&device, PALETTE_ENTRIES, 1, &flat, false)?;
         let aux_set = textures.create_aux_set(&device, pipeline.aux_layout, palette, false)?;
 
-        // A single opaque white texel keeps the descriptor set valid for solid
-        // geometry, so the pipeline never has to be switched.
+        // A single opaque white texel keeps the descriptor set valid for solid geometry, so the pipeline never has to be switched.
         let white = textures.create_rgba8(&device, 1, 1, &[255, 255, 255, 255], false)?;
 
         let mut frames = Vec::with_capacity(cfg.frames_in_flight as usize);
@@ -210,10 +171,7 @@ impl Renderer {
             )?);
         }
 
-        // The pool is created after the frames because its size follows their
-        // count. Two queries per slot rather than two overall: several slots are
-        // in flight at once, and one pair would be overwritten by the next frame
-        // before the previous one could be read.
+        // The pool is created after the frames because its size follows their count. Two queries per slot rather than two overall: several slots are in flight at once, and one pair would be overwritten by the next frame before the previous one could be read.
         let mut query_pool: VkQueryPool = VK_NULL_HANDLE;
         if cfg.gpu_timing {
             if device.supports_timestamps() {
@@ -245,9 +203,7 @@ impl Renderer {
         }
         let slot_timed = vec![false; frames.len()];
 
-        // The swapchain may be created with an sRGB format, in which case the
-        // clear value has to be supplied in linear space to match the palette
-        // the geometry carries.
+        // The swapchain may be created with an sRGB format, in which case the clear value has to be supplied in linear space to match the palette the geometry carries.
         let bg = cfg.background_rgb;
         let clear_color = [
             srgb_to_linear(((bg >> 16) & 0xFF) as f32 / 255.0),
@@ -298,9 +254,7 @@ impl Renderer {
     }
 
     /// Palette the waterfall shader samples.
-    ///
-    /// Exposed so the owner of the colour table can upload into it through the
-    /// ordinary queued path rather than through an interface of its own.
+    /// Exposed so the owner of the colour table can upload into it through the ordinary queued path rather than through an interface of its own.
     pub fn palette_texture(&self) -> TextureId {
         self.palette
     }
@@ -313,10 +267,7 @@ impl Renderer {
     }
 
     /// Worst device side frame of the last completed window.
-    ///
-    /// The window in progress is reported when it already holds a higher value,
-    /// so a single stall is visible on the frame after it happened rather than up
-    /// to a second later.
+    /// The window in progress is reported when it already holds a higher value, so a single stall is visible on the frame after it happened rather than up to a second later.
     fn gpu_worst_ms(&self) -> f32 {
         self.gpu_peak_ms.max(self.stats.gpu_worst_ms)
     }
@@ -330,9 +281,7 @@ impl Renderer {
     }
 
     /// Records the new client size.
-    ///
-    /// The swapchain is rebuilt lazily on the next frame, which coalesces the
-    /// message storm a resize drag produces into one rebuild.
+    /// The swapchain is rebuilt lazily on the next frame, which coalesces the message storm a resize drag produces into one rebuild.
     pub fn resize(&mut self, width: u32, height: u32) {
         if (width, height) != self.size {
             self.size = (width, height);
@@ -381,11 +330,7 @@ impl Renderer {
     }
 
     /// Changes how a texture is sampled.
-    ///
-    /// Drains the device first, because the descriptor set may be referenced by
-    /// a submission still in flight and updating one that is would be reading a
-    /// sampler while it is replaced. The drain is why this is not called per
-    /// frame: it is a response to an operator switch, which happens once.
+    /// Drains the device first, because the descriptor set may be referenced by a submission still in flight and updating one that is would be reading a sampler while it is replaced. The drain is why this is not called per frame: it is a response to an operator switch, which happens once.
     pub fn set_texture_filter(&mut self, id: TextureId, nearest: bool) -> Result<()> {
         if self.textures.info(id).is_none() {
             return Err(Error::vulkan("set_texture_filter on an unknown texture"));
@@ -425,9 +370,7 @@ impl Renderer {
             return Err(Error::vulkan("queued update leaves the texture"));
         }
 
-        // The copy offset must be a multiple of four and of the texel size.
-        // Sixteen satisfies both for every format the store can hold, so one
-        // alignment covers every case rather than one per format.
+        // The copy offset must be a multiple of four and of the texel size. Sixteen satisfies both for every format the store can hold, so one alignment covers every case rather than one per format.
         let offset = (self.upload_scratch.len() + 15) & !15;
         self.upload_scratch.resize(offset, 0);
         self.upload_scratch.extend_from_slice(&data[..needed]);
@@ -436,11 +379,7 @@ impl Renderer {
     }
 
     /// Queues a whole texture clear for the next submitted frame.
-    ///
-    /// The clear covers the entire subresource, which is why there is no partial
-    /// form: a strip is cleared by uploading zeros, and a whole texture is not,
-    /// because a whole waterfall is several megabytes and the upload route would
-    /// pass all of them twice through host memory.
+    /// The clear covers the entire subresource, which is why there is no partial form: a strip is cleared by uploading zeros, and a whole texture is not, because a whole waterfall is several megabytes and the upload route would pass all of them twice through host memory.
     pub fn queue_texture_clear(&mut self, id: TextureId) -> Result<()> {
         if self.textures.info(id).is_none() {
             return Err(Error::vulkan("queue_texture_clear on an unknown texture"));
@@ -450,10 +389,7 @@ impl Renderer {
     }
 
     /// Reads the queries the previous use of this slot wrote.
-    ///
-    /// Called after the frame fence has been waited on, which is what makes the
-    /// results available: the fence signals only once the submission that wrote
-    /// them has completed, so no wait flag is needed on the query itself.
+    /// Called after the frame fence has been waited on, which is what makes the results available: the fence signals only once the submission that wrote them has completed, so no wait flag is needed on the query itself.
     fn read_timing(&mut self, slot: usize) {
         if self.query_pool == VK_NULL_HANDLE || !self.slot_timed[slot] {
             return;
@@ -474,10 +410,7 @@ impl Renderer {
             )
         };
         if r != VK_SUCCESS {
-            // The fence has signalled, so this is an implementation declining to
-            // report rather than work still in flight. The sample is dropped
-            // rather than recorded as nought, which would read as a device that
-            // finished the frame instantly.
+            // The fence has signalled, so this is an implementation declining to report rather than work still in flight. The sample is dropped rather than recorded as nought, which would read as a device that finished the frame instantly.
             return;
         }
 
@@ -499,10 +432,7 @@ impl Renderer {
     }
 
     /// Submits one frame.
-    ///
-    /// Returns false when the frame was skipped, which happens while minimized
-    /// and immediately after a swapchain rebuild. Pending work stays queued in
-    /// that case, so nothing is lost.
+    /// Returns false when the frame was skipped, which happens while minimized and immediately after a swapchain rebuild. Pending work stays queued in that case, so nothing is lost.
     pub fn render(&mut self, list: &DrawList) -> Result<bool> {
         if self.size.0 == 0 || self.size.1 == 0 {
             return Ok(false);
@@ -527,9 +457,7 @@ impl Renderer {
             )
         })?;
 
-        // Read before anything overwrites the slot. The pool is reset inside the
-        // command buffer recorded below, so the values belong to the previous use
-        // of this slot and are gone once recording begins.
+        // Read before anything overwrites the slot. The pool is reset inside the command buffer recorded below, so the values belong to the previous use of this slot and are gone once recording begins.
         self.read_timing(slot);
 
         let mut image_index: u32 = 0;
@@ -546,8 +474,7 @@ impl Renderer {
         match acquired {
             VK_SUCCESS => {}
             VK_SUBOPTIMAL_KHR => {
-                // The image is still presentable, so the frame proceeds and the
-                // rebuild happens on the next one.
+                // The image is still presentable, so the frame proceeds and the rebuild happens on the next one.
                 self.needs_recreate = true;
             }
             VK_ERROR_OUT_OF_DATE_KHR => {
@@ -558,8 +485,7 @@ impl Renderer {
             other => return Err(vk_err("vkAcquireNextImageKHR", other)),
         }
 
-        // Reset only after a successful acquire: an early return would otherwise
-        // leave the fence unsignalled and the next wait would never return.
+        // Reset only after a successful acquire: an early return would otherwise leave the fence unsignalled and the next wait would never return.
         check("vkResetFences", unsafe {
             (self.device.fns.reset_fences)(self.device.handle, 1, &self.frames[slot].in_flight)
         })?;
@@ -583,9 +509,7 @@ impl Renderer {
                 PendingWork::Copy { .. } => self.stats.uploads += 1,
                 PendingWork::Clear { .. } => self.stats.clears += 1,
             }
-            // Both recorded operations leave the image in the sampled layout, so
-            // the store has to be told or the next upload would declare a stale
-            // source scope.
+            // Both recorded operations leave the image in the sampled layout, so the store has to be told or the next upload would declare a stale source scope.
             self.textures.note_uploaded(work.texture());
         }
         self.upload_scratch.clear();
@@ -593,8 +517,7 @@ impl Renderer {
         let wait = [self.frames[slot].image_available];
         let stages = [VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT];
         let buffers = [self.frames[slot].command_buffer];
-        // The signal semaphore is per image rather than per frame slot: a
-        // presentation engine may hold an image longer than the slot lifetime.
+        // The signal semaphore is per image rather than per frame slot: a presentation engine may hold an image longer than the slot lifetime.
         let signal = [self.swapchain.render_finished[image_index as usize]];
 
         let submit = VkSubmitInfo {
@@ -665,9 +588,7 @@ impl Renderer {
             (device.fns.begin_command_buffer)(cb, &begin)
         })?;
 
-        // The reset covers this slot alone. Resetting the whole pool would
-        // discard the queries of the slots still in flight, which are read on the
-        // frame after they complete.
+        // The reset covers this slot alone. Resetting the whole pool would discard the queries of the slots still in flight, which are read on the frame after they complete.
         if self.query_pool != VK_NULL_HANDLE {
             let base = slot as u32 * 2;
             unsafe {
@@ -682,9 +603,7 @@ impl Renderer {
         }
 
         unsafe {
-            // Texture work goes first: the draw calls below may sample the rows
-            // being written, and an image layout transition is not legal inside
-            // a render pass.
+            // Texture work goes first: the draw calls below may sample the rows being written, and an image layout transition is not legal inside a render pass.
             self.record_pending(cb, frame);
 
             let clear = VkClearValue { color: self.clear_color };
@@ -707,9 +626,7 @@ impl Renderer {
                 self.pipeline.pipeline,
             );
 
-            // The auxiliary set is bound once and never rebound. The fragment
-            // shader names it statically, so it must be valid on every draw
-            // whether or not that draw samples it.
+            // The auxiliary set is bound once and never rebound. The fragment shader names it statically, so it must be valid on every draw whether or not that draw samples it.
             (device.fns.cmd_bind_descriptor_sets)(
                 cb,
                 VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -731,9 +648,7 @@ impl Renderer {
             };
             (device.fns.cmd_set_viewport)(cb, 0, 1, &viewport);
 
-            // Six floats: the pixel to clip conversion factor, then the
-            // waterfall mapping. Set once per frame because there is one
-            // waterfall and it is drawn once.
+            // Six floats: the pixel to clip conversion factor, then the waterfall mapping. Set once per frame because there is one waterfall and it is drawn once.
             let push: [f32; 6] = [
                 extent.width as f32,
                 extent.height as f32,
@@ -774,8 +689,7 @@ impl Renderer {
                         continue;
                     }
 
-                    // The scissor is clamped to the framebuffer: a rectangle
-                    // that leaves the render area is rejected outright.
+                    // The scissor is clamped to the framebuffer: a rectangle that leaves the render area is rejected outright.
                     let x = cmd.clip[0].max(0).min(extent.width as i32);
                     let y = cmd.clip[1].max(0).min(extent.height as i32);
                     let w = (cmd.clip[2].min(extent.width as i32) - x).max(0);
@@ -814,8 +728,7 @@ impl Renderer {
 
             (device.fns.cmd_end_render_pass)(cb);
 
-            // At the bottom of the pipeline rather than the top, so the interval
-            // covers the work rather than only the command submission.
+            // At the bottom of the pipeline rather than the top, so the interval covers the work rather than only the command submission.
             if self.query_pool != VK_NULL_HANDLE {
                 (device.fns.cmd_write_timestamp)(
                     cb,
@@ -833,10 +746,7 @@ impl Renderer {
     }
 
     /// Emits the barrier, operation and barrier triple for every queued item.
-    ///
-    /// The old layout is the one the texture already holds, so the contents
-    /// outside the region survive; the first barrier also carries the execution
-    /// dependency against the sampling done by earlier frames.
+    /// The old layout is the one the texture already holds, so the contents outside the region survive; the first barrier also carries the execution dependency against the sampling done by earlier frames.
     unsafe fn record_pending(&self, cb: VkCommandBuffer, frame: &Frame) {
         if self.pending.is_empty() {
             return;
@@ -889,9 +799,7 @@ impl Renderer {
 
             match work {
                 PendingWork::Copy { x, y, w, h, offset, .. } => {
-                    // A zero row length and image height mean the payload is
-                    // tightly packed for the region rather than for the full
-                    // texture width.
+                    // A zero row length and image height mean the payload is tightly packed for the region rather than for the full texture width.
                     let region = VkBufferImageCopy {
                         bufferOffset: *offset as VkDeviceSize,
                         bufferRowLength: 0,
@@ -915,9 +823,7 @@ impl Renderer {
                     );
                 }
                 PendingWork::Clear { .. } => {
-                    // Nought reads as the bottom of the palette in the mapped
-                    // arrangement and as transparent black in the direct one, so
-                    // one value serves both.
+                    // Nought reads as the bottom of the palette in the mapped arrangement and as transparent black in the direct one, so one value serves both.
                     let value: VkClearColorValue = [0.0, 0.0, 0.0, 0.0];
                     (device.fns.cmd_clear_color_image)(
                         cb,
@@ -971,9 +877,7 @@ impl Renderer {
             old,
         )?;
 
-        // The old handle was consumed as the old swapchain, so only the
-        // dependent objects are released here; destroying it before the images
-        // were transferred would invalidate them.
+        // The old handle was consumed as the old swapchain, so only the dependent objects are released here; destroying it before the images were transferred would invalidate them.
         self.swapchain.destroy_dependents(&self.device);
         if old != VK_NULL_HANDLE {
             unsafe {
@@ -997,9 +901,7 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
-        // Every object below may still be referenced by in flight work, so the
-        // device is drained first and the failure is ignored: there is nothing
-        // left to abort into.
+        // Every object below may still be referenced by in flight work, so the device is drained first and the failure is ignored: there is nothing left to abort into.
         let _ = self.device.wait_idle();
 
         if self.query_pool != VK_NULL_HANDLE {
@@ -1027,10 +929,7 @@ impl Drop for Renderer {
 }
 
 /// Converts one sRGB channel to linear.
-///
-/// Needed because the swapchain may present an sRGB format, which applies the
-/// transfer curve on write; the clear value would otherwise be lighter than the
-/// geometry drawn in the same colour.
+/// Needed because the swapchain may present an sRGB format, which applies the transfer curve on write; the clear value would otherwise be lighter than the geometry drawn in the same colour.
 fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
         c / 12.92
